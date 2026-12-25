@@ -1,7 +1,7 @@
 """提交报销工具"""
 
 SCHEMA = {
-    "description": "帮用户提交报销申请",
+    "description": "【操作·报销】用户说「报销/报账/提费用」时必须调用此工具。禁止用于查报销状态。",
     "parameters": {
         "type": "object",
         "properties": {

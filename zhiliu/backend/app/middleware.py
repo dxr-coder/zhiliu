@@ -53,6 +53,17 @@ class TraceMiddleware(BaseHTTPMiddleware):
                 role = payload.get("role") or "user"
                 request.state.user_id = user_id  # 管理接口只走 require_role 不走 get_current_user，这里补上
 
+                # UV 日活（HyperLogLog）：每天一个键，PFADD 去重计数，看板 overview 读 PFCOUNT
+                try:
+                    from app.services.shared.redis_client import get_redis
+                    _uv_key = "uv:" + time.strftime("%Y%m%d")
+                    _uv = get_redis().pipeline(transaction=True)
+                    _uv.pfadd(_uv_key, str(user_id))
+                    _uv.expire(_uv_key, 3 * 86400)
+                    _uv.execute()
+                except Exception:
+                    pass  # UV 是旁路指标，挂了不影响请求
+
                 limit_result = check_rate_limit(user_id, role)
                 if not limit_result["allowed"]:
                     http_requests_total.labels(request.method, request.url.path, "429").inc()
@@ -132,9 +143,11 @@ class TraceMiddleware(BaseHTTPMiddleware):
         from app.services.observability.trace_store import save_trace
         response.background = BackgroundTask(save_trace, log_entry)
 
-        # 指标：请求计数 + 耗时（path 用原始路径，不用路由模板，避免基数爆炸）
-        http_requests_total.labels(request.method, request.url.path, str(response.status_code)).inc()
-        http_request_duration.labels(request.method, request.url.path).observe(
+        # 指标：path 用路由模板（/tickets/{id}）而非原始 URL，否则带 ID 路径会打爆基数
+        route = request.scope.get("route")
+        metric_path = getattr(route, "path", None) or request.url.path
+        http_requests_total.labels(request.method, metric_path, str(response.status_code)).inc()
+        http_request_duration.labels(request.method, metric_path).observe(
             time.time() - _metrics_start)
 
         return response

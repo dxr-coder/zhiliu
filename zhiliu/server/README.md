@@ -33,11 +33,11 @@ D:\MySql\MySqll\bin\mysql -uroot -p123456 --default-character-set=utf8mb4 < sql\
 ## 命令行启动
 
 ```powershell
-cd D:\pythondata\mianshi\03-projects\zhiliu\server
+cd D:\pythondata\mianshi\03-projects\zhiliu\web
 $env:JAVA_HOME="D:\java\jdk21"
 $env:Path="D:\java\jdk21\bin;D:\java\maven\apache-maven-3.10.0\bin;$env:Path"
 mvn -DskipTests install
-cd zhiliu-server
+cd smartflow-server
 mvn -DskipTests spring-boot:run
 ```
 
@@ -169,10 +169,17 @@ mvn -DskipTests spring-boot:run
 
 **已实测**：register newbie03 200→登录 200→用户列表可见；insight 3 段；csat 4.5。
 
+## Java 测试
+
+```powershell
+cd D:\pythondata\mianshi\03-projects\zhiliu\server
+mvn test          # 61 用例全绿（状态机/审批链/台账/权限矩阵/并发锁）
+```
+
 ## 前端测试
 
 ```powershell
-cd D:\pythondata\mianshi-projects\smartflow\web
+cd D:\pythondata\mianshi\03-projects\zhiliu\web
 npm test          # vitest run：3 文件 / 15 用例
 ```
 
@@ -206,9 +213,12 @@ npm test          # vitest run：3 文件 / 15 用例
 | B7 | AI 三点位+降级 / 配置驱动审批链 / 采购闭环 / 导入导出 / 三端工作台 / 24 单测 |
 | B8 | 配置中心 UI+报销标准 / 转办加签撤回 / AI A3A5 / 单一工单源 / init.sql+health |
 | B9 | 用户管理+注册迁 Java / A6 insight / 死文件清理 / start-all |
+| P1 | Redis 全链路：tryLock/发号器/Stream 事件流/SLA 扫描锁/权限 30s 缓存 |
+| P3 | S2S 服务身份(svc_ai)/perm_code 收口/假期台账 ledger/变更·问题·值班·访客·盘点 7 域 |
+| FE | 工单详情页/链路监控/工作台 7 Tab/公告发布（12/12 页面冒烟） |
 
 ## 后续可选
 
-- 前端 Vue 对接 / Postman 集合  
-- 加签/转办更多策略、预算月结  
+- 语料重做（多格式 pdf/docx/xlsx/pptx）+ 测试集重建 + 全量评测
+- 加签/转办更多策略、预算月结
 - K8s/CI 接入

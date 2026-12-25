@@ -190,8 +190,8 @@ CREATE TABLE IF NOT EXISTS sf_notice (
 
 -- ========== 种子（B1 演示） ==========
 INSERT IGNORE INTO sf_dept (id, parent_id, name, cost_center, manager_id) VALUES
-  (100, 0, '总公司', 'CC-HQ', NULL),
-  (200, 100, '研发中心', 'CC-RD', 3001),
+  (100, 0, '公司总部', 'CC-HQ', NULL),
+  (200, 100, '技术中心', 'CC-RD', 3001),
   (301, 200, '后端组', 'CC-RD-BE', 3001),
   (302, 200, '前端组', 'CC-RD-FE', 3002),
   (400, 100, '职能中心', 'CC-GA', 4001),
@@ -250,7 +250,7 @@ INSERT IGNORE INTO sf_approval_template (biz_type, version, steps_json, reject_p
   ('leave', 1, '[{"step":1,"role":"manager","mode":"serial"},{"step":2,"role":"hr","mode":"serial","skipWhen":"days<=3"}]', 'to_start');
 
 INSERT IGNORE INTO sf_notice (user_id, type, title, body, biz_type, biz_id) VALUES
-  (10086, 'system', '欢迎使用 SmartFlow', 'B1 已就绪：请假可提交并走审批', NULL, NULL);
+  (10086, 'system', '欢迎使用知流 · 内部智能服务台', '请假、报销、工单、会议室均可在线办理，试试用对话直接提需求', NULL, NULL);
 
 
 -- ===== schema_b2.sql =====
@@ -434,9 +434,9 @@ CREATE TABLE IF NOT EXISTS sf_room_booking (
 ) COMMENT '会议室预订';
 
 INSERT IGNORE INTO sf_meeting_room (id, code, name, capacity, equip, location) VALUES
-  (1, 'R-301', '301会议室', 12, '投影,白板', '3F-A'),
-  (2, 'R-302', '302会议室', 8, '电视', '3F-B'),
-  (3, 'R-501', '大会议室', 30, '投影,视频会议', '5F');
+  (1, 'R-301', '天枢', 12, '投影,白板', '3F-A'),
+  (2, 'R-302', '天璇', 8, '电视', '3F-B'),
+  (3, 'R-501', '玉衡', 30, '投影,视频会议', '5F');
 
 INSERT IGNORE INTO sf_permission (id, perm_code, name) VALUES
   (30, 'room:book', '预订会议室'),
@@ -710,29 +710,29 @@ INSERT INTO sf_ticket
   (ticket_no, title, category, priority, status, reporter_id, assignee_id, dept_id, source,
    first_response_at, sla_deadline, resolution, reopen_count, csat_score, tags, created_at)
 VALUES
-  ('T-2026-1010-01','VPN cannot connect','it.network','p1','closed',10086,3001,301,'ai_chat',
-   '2026-10-10 09:30:00','2026-10-10 17:30:00','reset vpn policy',0,5,'vpn,network','2026-10-10 09:15:00'),
-  ('T-2026-1018-02','monitor flicker','it.hardware','p2','closed',10086,3001,301,'portal',
-   '2026-10-18 14:00:00','2026-10-19 14:00:00','replaced cable',0,4,'hardware','2026-10-18 13:50:00'),
-  ('T-2026-1025-03','leave balance wrong','hr','p3','closed',10086,NULL,301,'portal',
-   '2026-10-25 10:00:00','2026-10-28 10:00:00','hr fixed balance',1,NULL,'hr,leave','2026-10-25 09:40:00'),
-  ('T-2026-1101-04','printer offline','admin','p2','in_progress',10086,3001,301,'portal',
+  ('T-2026-1010-01','VPN 无法连接内网','it.network','p1','closed',10086,3001,301,'ai_chat',
+   '2026-10-10 09:30:00','2026-10-10 17:30:00','重置 VPN 策略后恢复',0,5,'vpn,network','2026-10-10 09:15:00'),
+  ('T-2026-1018-02','显示器闪屏','it.hardware','p2','closed',10086,3001,301,'portal',
+   '2026-10-18 14:00:00','2026-10-19 14:00:00','更换视频线解决',0,4,'hardware','2026-10-18 13:50:00'),
+  ('T-2026-1025-03','年假余额不对','hr','p3','closed',10086,NULL,301,'portal',
+   '2026-10-25 10:00:00','2026-10-28 10:00:00','HR 已修正余额',1,NULL,'hr,leave','2026-10-25 09:40:00'),
+  ('T-2026-1101-04','打印机脱机','admin','p2','in_progress',10086,3001,301,'portal',
    '2026-11-01 11:00:00','2026-11-02 11:00:00',NULL,0,NULL,'printer','2026-11-01 10:45:00'),
-  ('T-2026-1105-05','expense submit fail','finance','p1','resolved',10086,3001,301,'ai_chat',
-   '2026-11-05 15:20:00','2026-11-05 23:20:00','fixed validation',0,NULL,'expense,bug','2026-11-05 15:05:00'),
-  ('T-2026-1108-06','db access request','it.network','p3','assigned',10086,3001,301,'portal',
+  ('T-2026-1105-05','报销提交失败','finance','p1','resolved',10086,3001,301,'ai_chat',
+   '2026-11-05 15:20:00','2026-11-05 23:20:00','修复表单校验规则',0,NULL,'expense,bug','2026-11-05 15:05:00'),
+  ('T-2026-1108-06','测试库权限申请','it.network','p3','assigned',10086,3001,301,'portal',
    '2026-11-08 16:00:00','2026-11-11 16:00:00',NULL,0,NULL,'db,access','2026-11-08 15:30:00'),
-  ('T-2026-1110-07','projector no signal','admin','p2','triage',10086,NULL,301,'portal',
+  ('T-2026-1110-07','会议室投屏无信号','admin','p2','triage',10086,NULL,301,'portal',
    NULL,'2026-11-11 10:00:00',NULL,0,NULL,'av,meeting','2026-11-10 09:50:00'),
-  ('T-2026-1112-08','badge scan fail','hr','p2','waiting_user',10086,3001,301,'ai_chat',
+  ('T-2026-1112-08','门禁打卡失败','hr','p2','waiting_user',10086,3001,301,'ai_chat',
    '2026-11-12 09:10:00','2026-11-13 09:10:00',NULL,0,NULL,'attendance','2026-11-12 09:00:00'),
-  ('T-2026-1113-09','laptop fan noise','it.hardware','p3','escalated',10086,3001,301,'portal',
+  ('T-2026-1113-09','笔记本风扇异响','it.hardware','p3','escalated',10086,3001,301,'portal',
    '2026-11-13 14:00:00','2026-11-14 14:00:00',NULL,0,NULL,'laptop,hardware','2026-11-13 13:40:00'),
-  ('T-2026-1114-10','download speed question','it.network','p3','duplicate',10086,NULL,301,'portal',
-   '2026-11-14 10:00:00','2026-11-17 10:00:00',NULL,0,NULL,'network','2026-11-14 09:30:00'),
-  ('T-2026-1114-11','annual leave FAQ','hr','p3','rejected',10086,NULL,301,'ai_chat',
-   '2026-11-14 11:00:00','2026-11-17 11:00:00','covered by FAQ',0,NULL,'hr,faq','2026-11-14 10:50:00'),
-  ('T-2026-1115-12','mail attachment blocked','it.network','p1','in_progress',10086,3001,301,'portal',
+  ('T-2026-1114-10','Jenkins 构建流水线失败','it.network','p3','duplicate',10086,NULL,301,'portal',
+   '2026-11-14 10:00:00','2026-11-17 10:00:00',NULL,0,NULL,'ci,jenkins','2026-11-14 09:30:00'),
+  ('T-2026-1114-11','年假天数咨询','hr','p3','rejected',10086,NULL,301,'ai_chat',
+   '2026-11-14 11:00:00','2026-11-17 11:00:00','FAQ 已覆盖',0,NULL,'hr,faq','2026-11-14 10:50:00'),
+  ('T-2026-1115-12','邮件附件被安全网关拦截','it.network','p1','in_progress',10086,3001,301,'portal',
    '2026-11-15 08:40:00','2026-11-15 16:40:00',NULL,0,NULL,'mail,security','2026-11-15 08:30:00');
 
 INSERT INTO sf_ticket_event (ticket_id, from_status, to_status, actor_id, reason, created_at) VALUES
@@ -763,38 +763,38 @@ INSERT INTO sf_sla_event (ticket_id, type, at, notifier_id) VALUES
 INSERT INTO sf_room_booking
   (booking_no, room_id, start_at, end_at, organizer_id, attendees, title, status, check_in_deadline, late_cancel_flag, credit_delta, created_at)
 VALUES
-  ('M-2026-1020-01',1,'2026-10-20 10:00:00','2026-10-20 11:00:00',10086,'10086,3001','sprint review','done','2026-10-20 10:15:00',0,0,'2026-10-18 09:00:00'),
-  ('M-2026-1028-02',2,'2026-10-28 14:00:00','2026-10-28 15:00:00',10086,'10086','1on1','no_show','2026-10-28 14:15:00',0,-1,'2026-10-27 16:00:00'),
-  ('M-2026-1105-03',1,'2026-11-05 09:30:00','2026-11-05 10:30:00',10086,'10086,3001,4001','weekly sync','done','2026-11-05 09:45:00',0,0,'2026-11-03 10:00:00'),
-  ('M-2026-1112-04',3,'2026-11-12 15:00:00','2026-11-12 16:30:00',10086,'10086,3001','cross team','done','2026-11-12 15:15:00',0,0,'2026-11-10 11:00:00'),
-  ('M-2026-1114-05',1,'2026-11-14 11:00:00','2026-11-14 12:00:00',10086,'10086','late cancel demo','late_cancel','2026-11-14 11:15:00',1,-1,'2026-11-13 18:00:00'),
-  ('M-2026-1118-06',2,'2026-11-18 10:00:00','2026-11-18 11:00:00',10086,'10086,3001','iteration plan','booked','2026-11-18 10:15:00',0,0,'2026-11-15 14:00:00'),
-  ('M-2026-1120-07',1,'2026-11-20 14:00:00','2026-11-20 15:00:00',10086,'10086,4001','interview retro','booked','2026-11-20 14:15:00',0,0,'2026-11-15 16:00:00'),
-  ('M-2026-1110-08',3,'2026-11-10 09:00:00','2026-11-10 10:00:00',10086,'10086','cancelled demo','cancelled','2026-11-10 09:15:00',0,0,'2026-11-08 10:00:00');
+  ('M-2026-1020-01',1,'2026-10-20 10:00:00','2026-10-20 11:00:00',10086,'10086,3001','迭代评审','done','2026-10-20 10:15:00',0,0,'2026-10-18 09:00:00'),
+  ('M-2026-1028-02',2,'2026-10-28 14:00:00','2026-10-28 15:00:00',10086,'10086','一对一沟通','no_show','2026-10-28 14:15:00',0,-1,'2026-10-27 16:00:00'),
+  ('M-2026-1105-03',1,'2026-11-05 09:30:00','2026-11-05 10:30:00',10086,'10086,3001,4001','周会同步','done','2026-11-05 09:45:00',0,0,'2026-11-03 10:00:00'),
+  ('M-2026-1112-04',3,'2026-11-12 15:00:00','2026-11-12 16:30:00',10086,'10086,3001','跨部门对齐','done','2026-11-12 15:15:00',0,0,'2026-11-10 11:00:00'),
+  ('M-2026-1114-05',1,'2026-11-14 11:00:00','2026-11-14 12:00:00',10086,'10086','临时取消演示','late_cancel','2026-11-14 11:15:00',1,-1,'2026-11-13 18:00:00'),
+  ('M-2026-1118-06',2,'2026-11-18 10:00:00','2026-11-18 11:00:00',10086,'10086,3001','迭代计划','booked','2026-11-18 10:15:00',0,0,'2026-11-15 14:00:00'),
+  ('M-2026-1120-07',1,'2026-11-20 14:00:00','2026-11-20 15:00:00',10086,'10086,4001','招聘复盘','booked','2026-11-20 14:15:00',0,0,'2026-11-15 16:00:00'),
+  ('M-2026-1110-08',3,'2026-11-10 09:00:00','2026-11-10 10:00:00',10086,'10086','已取消演示','cancelled','2026-11-10 09:15:00',0,0,'2026-11-08 10:00:00');
 
 UPDATE sf_asset SET status='stock', holder_id=NULL WHERE id IN (1,3);
 UPDATE sf_asset SET status='assigned', holder_id=10086 WHERE id=2;
 INSERT INTO sf_asset (sn, name, status, holder_id, dept_id, buy_date, warranty_end, depreciate_years, location, created_at) VALUES
-  ('SN-MON-002','Dell 24 monitor','assigned',10086,301,'2025-06-01','2028-06-01',3,'desk A12','2025-06-01 10:00:00'),
-  ('SN-KEY-001','mech keyboard','stock',NULL,301,'2026-01-15','2029-01-15',3,'IT store','2026-01-15 10:00:00'),
-  ('SN-DOCK-01','Type-C dock','repair',10086,301,'2025-09-01','2027-09-01',2,'repairing','2025-09-01 10:00:00'),
+  ('SN-MON-002','Dell 24寸显示器','assigned',10086,301,'2025-06-01','2028-06-01',3,'工位 A12','2025-06-01 10:00:00'),
+  ('SN-KEY-001','机械键盘','stock',NULL,301,'2026-01-15','2029-01-15',3,'IT库房','2026-01-15 10:00:00'),
+  ('SN-DOCK-01','Type-C 扩展坞','repair',10086,301,'2025-09-01','2027-09-01',2,'维修中','2025-09-01 10:00:00'),
   ('SN-LAP-010','ThinkPad T14','lost',10086,301,'2024-03-01','2027-03-01',3,NULL,'2024-03-01 10:00:00'),
   ('SN-LAP-011','MacBook Air','lost_pending_compensate',10086,301,'2024-07-01','2027-07-01',3,NULL,'2024-07-01 10:00:00'),
-  ('SN-OLD-001','old desktop','disposed',NULL,301,'2018-01-01','2021-01-01',3,NULL,'2018-01-01 10:00:00');
+  ('SN-OLD-001','旧台式机','disposed',NULL,301,'2018-01-01','2021-01-01',3,NULL,'2018-01-01 10:00:00');
 
 INSERT INTO sf_notice (user_id, type, title, body, biz_type, biz_id, read_flag, created_at) VALUES
-  (10086,'approval','pending leave L-2026-1112-04','manager step waiting','leave',4,0,'2026-11-12 10:20:01'),
-  (10086,'approval','expense approved E-2026-1111-03','waiting finance pay','expense',3,0,'2026-11-12 14:00:01'),
-  (10086,'sla_breach','SLA breach T-2026-1113-09','auto escalated','ticket',9,0,'2026-11-14 14:00:01'),
-  (10086,'ticket','ticket update T-2026-1105-05','resolved','ticket',5,1,'2026-11-05 17:00:01'),
-  (10086,'ticket','room no-show M-2026-1028-02','slot released credit -1','room',2,1,'2026-10-28 14:16:01'),
-  (10086,'approval','pending leave L-2026-1113-07','manager agreed, waiting HR','leave',7,0,'2026-11-13 11:00:01'),
-  (10086,'ticket','asset assigned SN-MON-002','monitor issued','asset',NULL,1,'2025-06-01 10:00:01'),
-  (3001,'approval','new expense E-2026-1114-05','amount 128.00','expense',5,0,'2026-11-14 19:05:01'),
-  (3001,'ticket','new ticket T-2026-1115-12','P1 mail blocked','ticket',12,0,'2026-11-15 08:30:01'),
-  (4002,'approval','new expense E-2026-1113-04','amount 553.00 to pay','expense',4,0,'2026-11-13 10:00:01'),
-  (10086,'system','welcome','demo data refreshed',NULL,NULL,1,'2026-11-16 09:00:01'),
-  (10086,'approval','expense paid E-2026-1106-02','386.00 paid','expense',2,1,'2026-11-07 09:30:01');
+  (10086,'approval','请假待审批 L-2026-1112-04','等待主管审批','leave',4,0,'2026-11-12 10:20:01'),
+  (10086,'approval','报销已通过 E-2026-1111-03','等待财务打款','expense',3,0,'2026-11-12 14:00:01'),
+  (10086,'sla_breach','工单 SLA 超时 T-2026-1113-09','已自动升级优先级','ticket',9,0,'2026-11-14 14:00:01'),
+  (10086,'ticket','工单已处理 T-2026-1105-05','状态：已解决','ticket',5,1,'2026-11-05 17:00:01'),
+  (10086,'ticket','会议室爽约 M-2026-1028-02','信用分 -1','room',2,1,'2026-10-28 14:16:01'),
+  (10086,'approval','请假待人事终审 L-2026-1113-07','主管已同意，等待 HR','leave',7,0,'2026-11-13 11:00:01'),
+  (10086,'ticket','资产已发放 SN-MON-002','显示器已领用','asset',NULL,1,'2025-06-01 10:00:01'),
+  (3001,'approval','新报销单 E-2026-1114-05','金额 128.00 元','expense',5,0,'2026-11-14 19:05:01'),
+  (3001,'ticket','新工单 T-2026-1115-12','P1 邮件附件被拦截','ticket',12,0,'2026-11-15 08:30:01'),
+  (4002,'approval','新报销单 E-2026-1113-04','金额 553.00 元待付款','expense',4,0,'2026-11-13 10:00:01'),
+  (10086,'system','欢迎使用知流 · 内部智能服务台','演示数据已刷新，可直接在对话里提需求',NULL,NULL,1,'2026-11-16 09:00:01'),
+  (10086,'approval','报销已打款 E-2026-1106-02','386.00 元已到账','expense',2,1,'2026-11-07 09:30:01');
 
 INSERT INTO sf_audit_log (operator_id, action, target_type, target_id, before_json, after_json, trace_id, ip, created_at) VALUES
   (10086,'leave.submit','leave','L-2026-1101-01',NULL,'"pending_manager"','seed-1','127.0.0.1','2026-11-01 09:12:00'),
@@ -812,6 +812,20 @@ INSERT INTO sf_audit_log (operator_id, action, target_type, target_id, before_js
   (3001,'leave.reject','leave','L-2026-1108-03','pending_manager','"rejected"','seed-13','127.0.0.1','2026-11-08 10:20:00'),
   (10086,'ticket.create','ticket','T-2026-1115-12',NULL,'"triage"','seed-14','127.0.0.1','2026-11-15 08:30:00'),
   (10086,'room.book','room_booking','M-2026-1118-06',NULL,'"booked"','seed-15','127.0.0.1','2026-11-15 14:00:00');
+
+-- B10: perm_code 落地新增（运维触发类：SLA 扫描/会议室爽约释放）
+INSERT IGNORE INTO sf_permission (id, perm_code, name) VALUES
+  (52, 'ops:trigger', '运维触发');
+INSERT IGNORE INTO sf_role_permission (role_id, perm_id) VALUES (6, 52);
+
+-- 余额初始授予：每个在职用户 × need_balance 假种 各 10 天（幂等）
+INSERT INTO sf_balance_ledger (user_id, leave_type, change_amt, biz_type, biz_id, reason)
+SELECT u.id, t.code, 10, 'grant', 0, 'initial grant'
+FROM sf_user u
+CROSS JOIN sf_leave_type t
+WHERE u.status = 'active' AND t.need_balance = 1
+  AND NOT EXISTS (SELECT 1 FROM sf_balance_ledger l
+                  WHERE l.user_id = u.id AND l.leave_type = t.code AND l.biz_type = 'grant');
 
 SELECT 'seed done' AS result;
 

@@ -199,7 +199,7 @@ const submit = async () => {
           </svg>
         </div>
         <h1 class="text-xl font-semibold text-ink tracking-tight">知流</h1>
-        <p class="text-[13px] text-ink-3 mt-1">企业智能服务台</p>
+        <p class="text-[13px] text-ink-3 mt-1">内部智能服务台</p>
       </div>
 
       <div class="relative w-full max-w-sm animate-rise z-10 tilt-scene">

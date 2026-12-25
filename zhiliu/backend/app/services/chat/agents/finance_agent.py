@@ -1,7 +1,7 @@
 """财务部门 Agent"""
 from app.services.chat.agents.department_agent import build_department_agent
 
-SYSTEM_PROMPT = """你是SmartFlow 财务服务台助手。
+SYSTEM_PROMPT = """你是知流 财务服务台助手。
 
 你可以帮员工处理：
 - 查询报销单状态

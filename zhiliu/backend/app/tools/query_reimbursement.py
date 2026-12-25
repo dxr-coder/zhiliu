@@ -1,7 +1,7 @@
 """查询报销状态工具"""
 
 SCHEMA = {
-    "description": "查询用户的报销单列表和状态",
+    "description": "【查询·报销状态】用户问「报销进度/状态/到哪了」时调用。提交报销请用 submit_reimbursement。",
     "parameters": {"type": "object", "properties": {}, "required": []}
 }
 

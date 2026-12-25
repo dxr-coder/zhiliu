@@ -12,7 +12,11 @@ def stats_route(user=Depends(require_role('admin'))):
 
 @router.get("/{ticket_id}")
 def get_route(ticket_id: int, user=Depends(get_current_user)):
-    return get_csat(ticket_id)
+    row = get_csat(ticket_id)
+    # 归属校验：非 admin 只能读到自己的评分（他人评分/无记录一律返回空，不泄漏存在性）
+    if row and (user or {}).get("role") != "admin" and row.get("user_id") != user.get("user_id"):
+        return None
+    return row
 
 @router.post("/{ticket_id}")
 def submit_route(ticket_id: int, score: int, comment: str = "", user=Depends(get_current_user)):

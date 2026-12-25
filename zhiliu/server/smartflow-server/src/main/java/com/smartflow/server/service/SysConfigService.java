@@ -34,7 +34,12 @@ public class SysConfigService {
 
     /** admin 写开关。 */
     public Map<String, String> set(LoginUser user, String key, String value) {
-        if (user == null || !user.isAdmin()) {
+        if (user == null) {
+            throw new com.smartflow.common.BusinessException(403, "未登录");
+        }
+        // perm_code 落地：开关写入走 config:manage（admin 短路不变）
+        com.smartflow.server.service.PermissionService.get().require(user, "config:manage");
+        if (false) {
             throw new BusinessException(403, "仅 admin 可改系统开关");
         }
         if (key == null || key.isBlank() || value == null) {

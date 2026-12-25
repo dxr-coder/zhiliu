@@ -22,5 +22,6 @@ public class Notice {
     private String bizType;
     private Long bizId;
     private Boolean readFlag;
+    private Integer pinned;
     private LocalDateTime createdAt;
 }

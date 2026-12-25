@@ -23,7 +23,8 @@ openai==3.35.1
 httpx
 
 # ========== LangChain（Agent + RAG） ==========
-# 版本约束而非精确锁定：langchain 生态迭代快，锁太死会和 chromadb/langgraph 冲突
+# 版本约束而非精确锁定：langchain 生态迭代快，锁太死会和 pymilvus[milvus_lite]>=2.4
+jieba>=0.42  # Milvus BM25 分词（与进销存同口径）/langgraph 冲突
 langchain-openai>=0.2.0,<0.4.0
 langchain-core>=0.3.0,<0.4.0
 langchain-text-splitters>=0.3.0,<0.4.0
@@ -31,7 +32,8 @@ langgraph>=0.2.0,<0.4.0
 
 # ========== 向量数据库 + Embedding ==========
 # 这两个包体积大（合计>2GB），CI/开发环境按需安装，不锁死版本
-chromadb
+pymilvus[milvus_lite]>=2.4
+jieba>=0.42  # Milvus BM25 分词（与进销存同口径）
 sentence-transformers
 
 # ========== 文档解析（知识库上传） ==========

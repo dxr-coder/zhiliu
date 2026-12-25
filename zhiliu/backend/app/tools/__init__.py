@@ -5,8 +5,11 @@
 新增工具只需在本目录创建 .py 文件，定义 SCHEMA 和 execute，无需改本文件。
 """
 import importlib
+import logging
 import pkgutil
 from app.tool_registry import register_tool
+
+logger = logging.getLogger(__name__)
 
 
 def auto_register_tools():
@@ -18,7 +21,7 @@ def auto_register_tools():
         try:
             mod = importlib.import_module(f"{__name__}.{module_name}")
         except Exception as e:
-            print(f"[tools] 加载 {module_name} 失败: {e}")  # 单个文件坏了不拖垮整个包
+            logger.warning("工具加载失败: %s - %s", module_name, e)  # 单个文件坏了不拖垮整个包
             continue
 
         schema = getattr(mod, "SCHEMA", None)  # 模块里有没有 SCHEMA

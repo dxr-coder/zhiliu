@@ -31,6 +31,12 @@ public class LeaveController {
         return Result.ok(leaveService.submit(LoginUser.require(request), body));
     }
 
+    @GetMapping("/balance")
+    public Result<?> balance(HttpServletRequest request) {
+        var u = com.smartflow.server.interceptor.AuthInterceptor.LoginUser.require(request);
+        return Result.ok(leaveService.balanceSummary(u.uid()));
+    }
+
     @GetMapping("/my")
     public Result<List<LeaveRequest>> my(HttpServletRequest request) {
         return Result.ok(leaveService.myList(LoginUser.require(request)));

@@ -2,7 +2,7 @@
 """
 一键重建演示数据
 数据流：assets 台账列升级（已存在跳过） → TRUNCATE 业务表 → 重插 8 个用户 / 5 段对话 / 14 张工单 / 12 台资产（含购置/保修/位置） / 工具表数据 / 审计 / trace
-不动的表：roles（角色定义）、documents + document_chunks（知识库要真实 embedding，假数据塞不进 Chroma）
+不动的表：roles（角色定义）、documents + document_chunks（知识库要真实 embedding，假数据塞不进向量库）
 所有用户密码统一沿用 testuser 的 bcrypt 哈希 = 123456
 """
 import os

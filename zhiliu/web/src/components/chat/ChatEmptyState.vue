@@ -9,10 +9,16 @@ defineEmits(['suggest'])
 
 // A/B 实验 chip：登录了才拉得到；未分流（还没聊过天）或接口挂了都静默不显示
 const exp = ref(null)
+// 热门问题（Redis ZSet hot:questions）：登录才拉得到，空/失败静默不显示
+const hot = ref([])
 onMounted(async () => {
   try {
     const res = await api.get('/ab-test/variant')
     if (res.data?.variant) exp.value = res.data
+  } catch { /* 静默 */ }
+  try {
+    const r = await api.get('/stats/hot-questions', { params: { n: 8 } })
+    hot.value = r.data?.items || []
   } catch { /* 静默 */ }
 })
 
@@ -97,6 +103,20 @@ const onCardLeave = (i) => {
         <p class="relative z-20 text-[11px] sm:text-[12px] text-ink-3 mt-0.5 sm:mt-1 leading-snug">{{ s.desc }}</p>
         <ArrowUpRight class="absolute right-3 top-3 z-20 w-3.5 h-3.5 text-ink-3 opacity-0 -translate-x-1 group-hover:opacity-100 group-hover:translate-x-0 transition-all duration-200" :stroke-width="2" />
       </button>
+      </div>
+
+      <!-- 热门问题（Redis ZSet 热榜）：大家都在问，点击直接提问 -->
+      <div v-if="hot.length" class="animate-fade-up flex flex-wrap items-center justify-center gap-1.5 mt-4 max-w-2xl shrink-0" style="animation-delay: 440ms">
+        <span class="text-[11px] text-ink-3 mr-1">大家都在问</span>
+        <button
+          v-for="h in hot"
+          :key="h.question"
+          class="text-[11px] px-2.5 py-1 rounded-full border border-line bg-glass text-ink-2 hover:border-ink-3/50 hover:text-ink transition-colors duration-150 max-w-[220px] truncate"
+          :title="h.question"
+          @click="$emit('suggest', h.question)"
+        >
+          {{ h.question }}
+        </button>
       </div>
 
       <!-- 实验 chip：低调展示当前用户在哪个实验组 -->

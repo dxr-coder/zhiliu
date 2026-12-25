@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.smartflow.common.BusinessException;
 import com.smartflow.common.JwtUtil;
 import com.smartflow.pojo.entity.User;
+import com.smartflow.server.config.JwtSecretProvider;
 import com.smartflow.server.interceptor.AuthInterceptor.LoginUser;
 import com.smartflow.server.mapper.RoleMapper;
 import com.smartflow.server.mapper.UserMapper;
@@ -20,17 +21,16 @@ public class AuthService {
 
     private final UserMapper userMapper;
     private final RoleMapper roleMapper;
+    private final JwtSecretProvider jwtSecret;
     private final BCryptPasswordEncoder encoder = new BCryptPasswordEncoder();
-
-    @Value("${smartflow.jwt.secret}")
-    private String secret;
 
     @Value("${smartflow.jwt.access-ttl-minutes}")
     private long ttlMinutes;
 
-    public AuthService(UserMapper userMapper, RoleMapper roleMapper) {
+    public AuthService(UserMapper userMapper, RoleMapper roleMapper, JwtSecretProvider jwtSecret) {
         this.userMapper = userMapper;
         this.roleMapper = roleMapper;
+        this.jwtSecret = jwtSecret;
     }
 
     public Map<String, Object> login(String username, String password) {
@@ -48,7 +48,7 @@ public class AuthService {
             throw new BusinessException(401, "密码错误");
         }
         List<String> roles = roleMapper.selectRoleCodesByUserId(user.getId());
-        String token = JwtUtil.generate(secret, ttlMinutes, user.getId(), roles,
+        String token = JwtUtil.generate(jwtSecret.get(), ttlMinutes, user.getId(), roles,
                 user.getDeptId(), user.getUsername());
 
         Map<String, Object> data = new HashMap<>();
@@ -88,7 +88,7 @@ public class AuthService {
             roleMapper.insertUserRole(u.getId(), empRoleId);
         }
         List<String> roles = roleMapper.selectRoleCodesByUserId(u.getId());
-        String token = JwtUtil.generate(secret, ttlMinutes, u.getId(), roles, u.getDeptId(), u.getUsername());
+        String token = JwtUtil.generate(jwtSecret.get(), ttlMinutes, u.getId(), roles, u.getDeptId(), u.getUsername());
         Map<String, Object> data = new HashMap<>();
         data.put("token", token);
         data.put("expiresIn", ttlMinutes * 60);

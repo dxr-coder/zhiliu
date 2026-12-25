@@ -1,5 +1,5 @@
 """RAG 评测路由"""
-from fastapi import APIRouter, Depends, Body
+from fastapi import APIRouter, Depends, HTTPException, Body
 from app.deps import require_role
 from app.services.quality.eval import (
     list_cases, list_documents, add_case, delete_case,
@@ -29,21 +29,43 @@ def delete_case_route(case_id: int, user=admin):
     return delete_case(case_id)
 
 @router.post("/run")
-def run_route(variant: str, note: str = "", rewrite: bool = False, rerank: bool = True, user=admin):
+def run_route(variant: str, note: str = "", rewrite: bool = False, rerank: bool = True,
+              limit: int = None, rerun_failed: bool = False, user=admin):
     # rewrite=True：检索前先经查询重写层（LLM 改写）；与 variant（top_k+2）正交
-    # 同步循环：每用例一次 hybrid_search；首跑含 reranker 模型加载（约 1 分钟）
-    # 排名指标只统计可回答用例（answerable_count），负例只落 retrieved 快照
-    return run_eval(variant, note, rewrite=rewrite, rerank=rerank)
+    # limit：smoke 门禁只跑前 N 条；rerun_failed：只补跑上次未命中的正例
+    return run_eval(variant, note, rewrite=rewrite, rerank=rerank,
+                    limit=limit, rerun_failed=rerun_failed)
 
 @router.post("/run-generation")
 def run_generation_route(variant: str, note: str = "", rewrite: bool = False,
-                         sync: bool = False, user=admin):
+                         sync: bool = False, limit: int = None, resume: bool = False,
+                         user=admin):
     # 默认异步：起 daemon 线程立即返回 {job_id}，前端轮询 /eval/job/{id} 看进度
-    # 123 例 × 2 次 LLM 调用约 30-40 分钟；已有任务在跑时 409
-    # sync=true 走旧同步路径（curl 冒烟小样本用；大样本别用，HTTP 会挂）
+    # limit：smoke 小样本；resume=True：接续最近一个 running 的断点 run（崩溃/重启后续跑）
+    # sync=true 走同步路径（curl 冒烟用；大样本别用，HTTP 会挂）
     if sync:
-        return run_generation_eval(variant, note, rewrite=rewrite)
-    return start_generation_job(variant, note, rewrite=rewrite)
+        return run_generation_eval(variant, note, rewrite=rewrite,
+                                   limit=limit, resume=resume)
+    return start_generation_job(variant, note, rewrite=rewrite,
+                                limit=limit, resume=resume)
+
+@router.post("/agent-run")
+def agent_run_route(payload: dict, user=admin):
+    """Agent 工具调用评测（真 LLM + 捕获桩）：手动跑，token 预算约定不进 CI。"""
+    from app.services.quality.eval import run_agent_eval
+    return run_agent_eval(limit=(payload or {}).get("limit"))
+
+
+@router.post("/ragas")
+def ragas_route(payload: dict, user=admin):
+    """RAGAS 四分离线评分：读 generation run 的 answer+全文 contexts+GT，不重新生成。
+    断点：40/批写 var/ragas_ckpt_{run_id}.json，中断后同 run_id 重调自动续跑。"""
+    from app.services.quality.eval import run_ragas
+    run_id = (payload or {}).get("run_id")
+    if not run_id:
+        raise HTTPException(400, "缺少 run_id")
+    return run_ragas(int(run_id), limit=(payload or {}).get("limit"))
+
 
 @router.get("/job/{job_id}")
 def job_route(job_id: str, user=admin):

@@ -1,7 +1,7 @@
 """创建工单工具"""
 
 SCHEMA = {
-    "description": "创建工单，当AI无法解决问题需要转人工时使用",
+    "description": "【操作·建工单】用户说「报修/提工单/求助/报障」时必须调用此工具。禁止用于查知识库。",
     "parameters": {
         "type": "object",
         "properties": {

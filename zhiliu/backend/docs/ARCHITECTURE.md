@@ -125,7 +125,7 @@ sequenceDiagram
         else 知识库未命中 (kb_missed=True)
             Graph->>Graph: route_intent (意图分类)
             alt tool 意图
-                Graph->>Graph: function_agent (7个工具)
+                Graph->>Graph: function_agent (16个工具)
                 Graph-->>Chat: {response, agent_name="function", source="tool"}
             else 专科意图 (it/hr/finance)
                 Graph->>MR: call_llm_router(task=answer)
@@ -360,7 +360,7 @@ stateDiagram-v2
 |------|--------|
 | 登录 | HTTP body → bcrypt.verify → JWT(claims+role) → 前端存 localStorage |
 | 聊天 | message → 缓存 → 历史 → 敏感词 → 改写 → Agent图 → 脱敏 → 落库 → 缓存 → SSE |
-| RAG | query → BM25(MySQL) + 向量(ChromaDB) → RRF融合 → cross-encoder精排 → top chunks |
+| RAG | query → Milvus 同库双路(jieba BM25 sparse + bge-m3 dense) → 自研RRF(k=100)融合 → cross-encoder精排(多问法取max) → top chunks |
 | 工单 | 创建 → 审批链 → 客服处理 → SLA扫描 → CSAT评分 |
 | 熔断 | LLM调用 → mark_result → 滑动窗口 → 失败率>50% → 拉闸 → failover |
 | Trace | 请求 → trace_id → ContextVar → 业务层 get_logger/token_usage → middleware合并 → MySQL |

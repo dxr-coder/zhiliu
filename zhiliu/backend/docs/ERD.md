@@ -1,6 +1,6 @@
 # SmartFlow 数据库设计
 
-> 共 28 张活跃表，分 6 个域：核心业务 / 工单 SLA / 知识库 / 可观测 / 工具数据 / RAG 评测。
+> 共 29 张活跃表，分 6 个域：核心业务 / 工单 SLA / 知识库 / 可观测 / 工具数据 / RAG 评测。
 
 ---
 
@@ -220,9 +220,9 @@ erDiagram
 | document_id | INT FK → documents.id | |
 | chunk_index | INT | 分块序号 |
 | content | TEXT | 分块文本 |
-| embedding_id | VARCHAR | ChromaDB 中的向量 ID |
+| embedding_id | VARCHAR | 向量库中的向量 ID（Milvus 自增主键） |
 
-**混合检索数据流**：BM25 查 MySQL `document_chunks.content`（ngram 全文索引），向量查 ChromaDB，RRF 融合。
+**混合检索数据流**：Milvus Lite 单 collection 双路——jieba BM25 sparse + bge-m3 dense 各自 AnnSearch，RRF(k=100) 融合后 cross-encoder 精排。
 
 ---
 
@@ -264,7 +264,7 @@ erDiagram
 
 ## 5. 工具数据域（Function Calling 数据源）
 
-这些表是 Function Agent 7 个工具的数据后端，Agent 通过 tool_registry 查/写这些表。
+这些表是 Function Agent 16 个工具的数据后端，Agent 通过 tool_registry 查/写这些表。
 
 ### leave_balances — 假期余额
 
@@ -402,6 +402,6 @@ ab_experiments 定义实验（如「检索广度对比」），ab_assignments �
 | 资产 | 2 | assets, asset_logs |
 | AB 实验 | 2 | ab_experiments, ab_assignments |
 | 工具数据 | 6 | leave_balances, leave_requests, reimbursements, meeting_rooms, room_bookings, it_assets |
-| RAG 评测 | 4 | eval_cases, eval_case_docs, eval_runs, eval_results |
+| RAG 评测 | 5 | eval_cases, eval_case_docs, eval_runs, eval_results, eval_agent_cases |
 | 遗留 | 1 | chat_history |
-| **合计** | **29** | 核心活跃表 28 张（chat_history 为遗留） |
+| **合计** | **30** | 核心活跃表 29 张（chat_history 为遗留） |

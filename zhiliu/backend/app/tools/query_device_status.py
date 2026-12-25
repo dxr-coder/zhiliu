@@ -3,7 +3,7 @@
 from app.database import get_db
 
 SCHEMA = {
-    "description": "查询用户的IT设备资产状态（电脑、手机、显示器等）",
+    "description": "【查询】查询用户的IT设备资产状态（电脑、手机、显示器等）",
     "parameters": {
         "type": "object",
         "properties": {},

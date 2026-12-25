@@ -56,9 +56,8 @@ public class ConfigController {
     }
 
     private void requireAdmin(LoginUser u) {
-        if (!u.isAdmin()) {
-            throw new BusinessException(403, "仅 admin 可改配置");
-        }
+        // perm_code 落地：配置类操作改由 sf_permission(config:manage) 数据驱动（admin 短路不变）
+        com.smartflow.server.service.PermissionService.get().require(u, "config:manage");
     }
 
     // ── 假种 ──

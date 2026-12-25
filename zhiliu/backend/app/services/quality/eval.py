@@ -1,6 +1,7 @@
 """RAG 评测服务"""
 import json
 import math
+import os
 import threading
 import time
 import uuid
@@ -12,12 +13,13 @@ from app.services.quality.eval_stats import mcnemar_exact, paired_bootstrap, per
 TOP_K = 5  # 评测固定口径，存进 eval_runs.top_k
 
 # 生成层答案 prompt：对齐 faq_agent 的 kb_gate 口径（同样的上下文格式和回答要求）
-ANSWER_SYSTEM = """你是SmartFlow AI智能客服。请根据参考资料准确回答用户问题。
-如果参考资料不相关，请如实告知并建议联系人工客服。
+ANSWER_SYSTEM = """你是知流 AI智能客服。请根据参考资料准确回答用户问题。
 
 回答要求：
-1. 回答末尾标注引用来源，格式：来源：[1] [2]（只标注实际用到的编号）
-2. 没有参考资料时不标注
+1. **只回答参考资料里明确写了的内容**——资料没写的必须回答「资料中未找到相关信息，建议联系人工客服」，
+   禁止推断、估算或用常识补全；数字、金额、线路、时限、标准尤其禁止编造（宁可说查不到，不可编）
+2. 回答末尾标注引用来源，格式：来源：[1] [2]（只标注实际用到的编号）
+3. 没有参考资料时不标注
 
 参考资料：
 {context}"""
@@ -53,7 +55,8 @@ def list_cases():
     db = get_db()
     try:
         with db.cursor() as cur:
-            cur.execute("""SELECT id, question, expect_doc, category, is_answerable, is_active, created_at
+            cur.execute("""SELECT id, question, expect_doc, category, is_answerable, is_active,
+                                  created_at, ground_truth
                            FROM eval_cases ORDER BY id""")
             cases = cur.fetchall()
             cur.execute("SELECT case_id, doc_filename, grade FROM eval_case_docs")
@@ -93,6 +96,7 @@ def add_case(payload: dict):
     category = (payload.get("category") or "general").strip()[:20]
     docs = payload.get("docs") or []
     is_answerable = bool(payload.get("is_answerable", True))
+    ground_truth = (payload.get("ground_truth") or "").strip() or None
     if not question:
         raise HTTPException(400, "问题不能为空")
 
@@ -103,8 +107,10 @@ def add_case(payload: dict):
         db = get_db()
         try:
             with db.cursor() as cur:
-                cur.execute("""INSERT INTO eval_cases (question, expect_doc, category, is_answerable)
-                               VALUES (%s, NULL, %s, 0)""", (question[:200], category))
+                cur.execute("""INSERT INTO eval_cases
+                               (question, expect_doc, category, is_answerable, ground_truth)
+                               VALUES (%s, NULL, %s, 0, %s)""",
+                            (question[:200], category, ground_truth))
                 case_id = cur.lastrowid
             db.commit()
             return {"msg": "不可回答用例已添加", "case_id": case_id}
@@ -126,15 +132,17 @@ def add_case(payload: dict):
     db = get_db()
     try:
         with db.cursor() as cur:
+            _ensure_gt_column(cur)
             # 所有期望文档必须存在于最新版本，录入时就拦住手误
             for fn in filenames:
                 cur.execute("SELECT id FROM documents WHERE filename=%s AND is_latest=1", (fn,))
                 if not cur.fetchone():
                     raise HTTPException(400, f"知识库中不存在该文档或已非最新版本：{fn}")
             primary = filenames[grades.index(2)]
-            cur.execute("""INSERT INTO eval_cases (question, expect_doc, category, is_answerable)
-                           VALUES (%s, %s, %s, 1)""",
-                        (question[:200], primary, category))
+            cur.execute("""INSERT INTO eval_cases
+                           (question, expect_doc, category, is_answerable, ground_truth)
+                           VALUES (%s, %s, %s, 1, %s)""",
+                        (question[:200], primary, category, ground_truth))
             case_id = cur.lastrowid
             for fn, g in zip(filenames, grades):
                 cur.execute("""INSERT INTO eval_case_docs (case_id, doc_filename, grade)
@@ -234,8 +242,11 @@ def _case_metrics(hits, expected_docs):
     ndcg5 = dcg / idcg if idcg > 0 else 0.0
     return hit, best_rank, hit1, mrr, recall5, ndcg5
 
-def _build_retrieved(query, hits):
-    """检索产物快照（存 eval_results.retrieved，展开明细用）"""
+def _build_retrieved(query, hits, full: bool = False):
+    """检索产物快照（存 eval_results.retrieved，展开明细用）
+    full=True（生成层/RAGAS 用）：带 content 全文——RAGAS 的 context 指标必须拿生成时的真实上下文，
+    80 字摘要不够评（2026-12-14 踩坑：离线 RAGAS 拿摘要算 context_precision 无意义）。
+    """
     return {
         "query_used": query,   # 实际拿去检索的查询（重写后≠原话时看得见）
         "items": [
@@ -247,6 +258,7 @@ def _build_retrieved(query, hits):
                 "rrf_score": round(float(h.get("rrf_score", 0)), 6),
                 "rerank_score": round(float(h.get("rerank_score", 0)), 4),
                 "snippet": (h.get("content") or "")[:80],
+                **({"content": h.get("content") or ""} if full else {}),
             }
             for i, h in enumerate(hits)
         ],
@@ -309,16 +321,36 @@ def _generate_answer(question, hits):
     )
     return answer, context
 
-def run_eval(variant: str, note: str = "", rewrite: bool = False, rerank: bool = True):
-    """检索层评测：只调 hybrid_search，不调 LLM（rewrite 开启时含 LLM 改写）；负例跳过排名指标"""
+def run_eval(variant: str, note: str = "", rewrite: bool = False, rerank: bool = True,
+             limit: int = None, rerun_failed: bool = False):
+    """检索层评测：只调 hybrid_search，不调 LLM（rewrite 开启时含 LLM 改写）；负例跳过排名指标
+
+    limit: 只跑前 N 条（smoke 门禁用）
+    rerun_failed: 只重跑上一次检索 run 中未命中的正例（对齐进销存 --rerun-failed）
+    """
     if variant not in ("A", "B"):
         raise HTTPException(400, "variant 只能是 A 或 B")
     from app.services.chat.query_rewriter import rewrite_query
     db = get_db()
     try:
         with db.cursor() as cur:
+            _ensure_report_ext(cur)
             cases = _load_cases_with_docs(cur)
             _resolve_expected_docs(cur, cases)
+            if rerun_failed:
+                cur.execute("""
+                    SELECT DISTINCT r.case_id FROM eval_results r
+                    JOIN (SELECT MAX(id) AS mid FROM eval_runs WHERE mode='retrieval') m
+                      ON r.run_id = m.mid
+                    JOIN eval_cases c ON c.id = r.case_id
+                    WHERE c.is_answerable = 1 AND r.hit = 0""")
+                bad_ids = {row[0] for row in cur.fetchall()}
+                cases = [c for c in cases if c["id"] in bad_ids]
+                if not cases:
+                    raise HTTPException(400, "上一次检索评测没有失败的正例，无需补跑")
+            if limit:
+                cases = cases[:int(limit)]
+                note = (note or "") + f" [smoke limit={limit}]"
             kb_snapshot = _kb_snapshot(cur)
 
         token = ab_variant_var.set(variant)
@@ -405,10 +437,29 @@ def run_eval(variant: str, note: str = "", rewrite: bool = False, rerank: bool =
     finally:
         db.close()
 
-def _run_generation_core(variant: str, note: str = "", rewrite: bool = False, progress_cb=None):
+def _ensure_gt_column(cur) -> None:
+    """eval_cases.ground_truth 列（RAGAS correctness 的参考答案）——幂等补列"""
+    try:
+        cur.execute("ALTER TABLE eval_cases ADD COLUMN ground_truth MEDIUMTEXT NULL")
+    except Exception:
+        pass  # 1060 Duplicate column
+
+
+def _ensure_report_ext(cur) -> None:
+    """eval_runs.report_ext JSON 列（存 status/hallucination_pass/ragas/agent 等扩展报告）——幂等补列"""
+    try:
+        cur.execute("ALTER TABLE eval_runs ADD COLUMN report_ext JSON NULL")
+    except Exception:
+        pass  # 1060 Duplicate column（其他异常在调用方炸出）
+
+
+def _run_generation_core(variant: str, note: str = "", rewrite: bool = False, progress_cb=None,
+                         limit: int = None, resume: bool = False):
     """
     生成层评测核心：检索 → 生成答案 → LLM-as-judge（正例 F/R，负例 refused）
-    同步跑完（123 例 × 2 次 LLM 调用约 30-40 分钟）；串行不并行（ContextVar 不跨线程）
+    断点续跑：先落 run 行(status=running) → 每例跑完立即 INSERT result 并 commit →
+             resume=True 时接续最近一个 running 的 run（跳过已有 case_id），最后从 DB 重算汇总。
+    limit: 只跑前 N 条（smoke）
     progress_cb(done, total, phase)：异步 job 用它更新进度；同步路径传 None
     """
     if variant not in ("A", "B"):
@@ -420,20 +471,47 @@ def _run_generation_core(variant: str, note: str = "", rewrite: bool = False, pr
             cases = _load_cases_with_docs(cur)
             _resolve_expected_docs(cur, cases)
             kb_snapshot = _kb_snapshot(cur)
+            if limit:
+                cases = cases[:int(limit)]
+            _ensure_report_ext(cur)
+
+            run_id, done_ids = None, set()
+            if resume:
+                cur.execute("""SELECT id FROM eval_runs
+                               WHERE mode='generation'
+                                 AND JSON_EXTRACT(report_ext, '$.status') = 'running'
+                               ORDER BY id DESC LIMIT 1""")
+                row = cur.fetchone()
+                if row:
+                    run_id = row["id"]
+                    cur.execute("SELECT case_id FROM eval_results WHERE run_id=%s", (run_id,))
+                    done_ids = {r["case_id"] for r in cur.fetchall()}
+                    note = (note or "") + " [resume]"
+            if run_id is None:
+                cur.execute("""INSERT INTO eval_runs
+                               (variant, case_count, top_k, rewrite, mode, hit1, recall5, mrr,
+                                ndcg5, duration_ms, kb_snapshot, note, answerable_count, report_ext)
+                               VALUES (%s,%s,%s,%s,'generation',0,0,0,0,0,%s,%s,%s,%s)""",
+                            (variant, len(cases), TOP_K, rewrite,
+                             json.dumps(kb_snapshot, ensure_ascii=False), note or "",
+                             sum(1 for c in cases if c["is_answerable"]),
+                             json.dumps({"status": "running"}, ensure_ascii=False)))
+                run_id = cur.lastrowid
+                db.commit()
 
         total = len(cases)
         if progress_cb:
-            progress_cb(0, total, f"{variant} 组 · 加载金标集完成")
+            progress_cb(len(done_ids), total, f"{variant} 组 · 加载金标集完成"
+                        + (f"（断点续跑，已完成 {len(done_ids)}）" if done_ids else ""))
 
         token = ab_variant_var.set(variant)
-        results = []
-        hit1_sum = recall5_sum = mrr_sum = ndcg_sum = 0.0
-        faith_vals, rel_vals, refusal_vals = [], [], []
-        durations = []
-        n_answerable = sum(1 for c in cases if c["is_answerable"])
         started = time.monotonic()
         try:
             for i, c in enumerate(cases):
+                if c["id"] in done_ids:
+                    if progress_cb:
+                        progress_cb(i + 1, total, f"{variant} 组 · 跳过已完成用例")
+                    continue
                 t0 = time.monotonic()
                 case_type = "positive" if c["is_answerable"] else "negative"
                 query = c["question"]
@@ -443,40 +521,63 @@ def _run_generation_core(variant: str, note: str = "", rewrite: bool = False, pr
                 hits = hybrid_search(query, top_k=TOP_K)
                 if c["is_answerable"]:
                     hit, best_rank, hit1, mrr, recall5, ndcg5 = _case_metrics(hits, c["docs"])
-                    hit1_sum += hit1
-                    recall5_sum += recall5
-                    mrr_sum += mrr
-                    ndcg_sum += ndcg5
                 else:
                     hit, best_rank, recall5, ndcg5 = 0, None, None, None
                 answer, context = _generate_answer(c["question"], hits)
                 judge = _run_judge(c["question"], context, answer, case_type)
                 dur_ms = int((time.monotonic() - t0) * 1000)
-                durations.append(dur_ms)
-                if "error" not in judge:
-                    if case_type == "positive":
-                        faith_vals.append(judge["faithfulness"])
-                        rel_vals.append(judge["relevance"])
-                    else:
-                        # 拒答正确 = 1，幻觉 = 0；进 refusal_rate 的分母
-                        refusal_vals.append(1 if judge["refused"] else 0)
-                results.append({
-                    "case_id": c["id"], "question": c["question"],
-                    "expected_doc": c["expect_doc"], "hit": hit,
-                    "first_rank": best_rank, "retrieved": _build_retrieved(query, hits),
-                    "recall5": round(recall5, 4) if recall5 is not None else None,
-                    "ndcg5": round(ndcg5, 4) if ndcg5 is not None else None,
-                    "expected_docs": c["docs"], "duration_ms": dur_ms,
-                    "answer": answer, "judge": judge,
-                })
+                # 逐例落盘 = 断点（崩溃/重启后 resume 跳过这些 case_id）
+                with db.cursor() as cur:
+                    cur.execute("""INSERT INTO eval_results
+                                   (run_id, case_id, question, expected_doc, hit, first_rank,
+                                    retrieved, recall5, ndcg5, expected_docs, duration_ms,
+                                    answer, judge)
+                                   VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                                (run_id, c["id"], c["question"], c["expect_doc"],
+                                 hit, best_rank,
+                                 json.dumps(_build_retrieved(query, hits, full=True),
+                                            ensure_ascii=False),
+                                 round(recall5, 4) if recall5 is not None else None,
+                                 round(ndcg5, 4) if ndcg5 is not None else None,
+                                 json.dumps(c["docs"], ensure_ascii=False),
+                                 dur_ms, answer,
+                                 json.dumps(judge, ensure_ascii=False)))
+                db.commit()
                 if progress_cb:
                     progress_cb(i + 1, total, f"{variant} 组 · 检索→答题→评审")
         finally:
             ab_variant_var.reset(token)
 
+        # 从 DB 全量重算汇总（resume 场景内存里没有旧行，必须回表算）
+        durations = []
+        hit1_sum = recall5_sum = mrr_sum = ndcg_sum = 0.0
+        faith_vals, rel_vals, refusal_vals = [], [], []
+        with db.cursor() as cur:
+            cur.execute("""SELECT hit, first_rank, recall5, ndcg5, judge, duration_ms
+                           FROM eval_results WHERE run_id=%s""", (run_id,))
+            rows = cur.fetchall()
+            n_answerable = sum(1 for c in cases if c["is_answerable"])
+            for r in rows:
+                durations.append(r["duration_ms"] or 0)
+                j = _loads(r["judge"]) or {}
+                # 该行是否正例：用 judge 形状区分（正例有 faithfulness，负例有 refused）
+                if "faithfulness" in j:
+                    # hit1 = 首次命中名次==1（原误用 hit 列=任一名次命中，会把 hit@5 当 hit1）
+                    hit1_sum += 1 if r["first_rank"] == 1 else 0
+                    recall5_sum += float(r["recall5"] or 0)
+                    if r["first_rank"]:
+                        mrr_sum += 1.0 / float(r["first_rank"])
+                    ndcg_sum += float(r["ndcg5"] or 0)
+                    faith_vals.append(j["faithfulness"])
+                    rel_vals.append(j.get("relevance", 0))
+                elif "refused" in j:
+                    refusal_vals.append(1 if j.get("refused") else 0)
+
         n = len(cases)
         judged = len(faith_vals)
         duration_ms = int((time.monotonic() - started) * 1000)
+        halluc_pass = (round(sum(1 for v in faith_vals if v >= 4) / judged, 4)
+                       if judged else None)  # 行为层：faithfulness≥4/5 视为通过（双评之一）
         summary = {
             "variant": variant, "mode": "generation", "case_count": n,
             "answerable_count": n_answerable, "rewrite": rewrite,
@@ -484,91 +585,423 @@ def _run_generation_core(variant: str, note: str = "", rewrite: bool = False, pr
             "recall5": round(recall5_sum / n_answerable, 4) if n_answerable else None,
             "mrr": round(mrr_sum / n_answerable, 4) if n_answerable else None,
             "ndcg5": round(ndcg_sum / n_answerable, 4) if n_answerable else None,
-            # 评审均值 /5 归一到 0-1；只统计评审成功的正例（judged_count 见分母）
             "faithfulness": round(sum(faith_vals) / judged / 5, 4) if judged else None,
             "relevance": round(sum(rel_vals) / judged / 5, 4) if judged else None,
             "judged_count": judged,
-            # 拒答率：负例中评审成功且判 refused=true 的比例；无负例或全解析失败为 None
             "refusal_rate": round(sum(refusal_vals) / len(refusal_vals), 4) if refusal_vals else None,
+            "hallucination_pass": halluc_pass,
             "duration_ms": duration_ms,
             "lat_p50_ms": percentile_nearest_rank(durations, 0.5),
             "lat_p95_ms": percentile_nearest_rank(durations, 0.95),
         }
 
         with db.cursor() as cur:
-            cur.execute("""INSERT INTO eval_runs
-                           (variant, case_count, top_k, rewrite, mode, hit1, recall5, mrr,
-                            ndcg5, faithfulness, relevance, lat_p50_ms, lat_p95_ms,
-                            duration_ms, kb_snapshot, note, refusal_rate, judged_count,
-                            answerable_count)
-                           VALUES (%s,%s,%s,%s,'generation',%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
-                        (variant, n, TOP_K, rewrite, summary["hit1"], summary["recall5"],
-                         summary["mrr"], summary["ndcg5"],
-                         summary["faithfulness"], summary["relevance"],
+            cur.execute("""UPDATE eval_runs
+                           SET case_count=%s, hit1=%s, recall5=%s, mrr=%s, ndcg5=%s,
+                               faithfulness=%s, relevance=%s, judged_count=%s,
+                               refusal_rate=%s, lat_p50_ms=%s, lat_p95_ms=%s,
+                               duration_ms=%s, answerable_count=%s,
+                               report_ext=%s
+                           WHERE id=%s""",
+                        (n, summary["hit1"], summary["recall5"], summary["mrr"],
+                         summary["ndcg5"], summary["faithfulness"], summary["relevance"],
+                         judged, summary["refusal_rate"],
                          summary["lat_p50_ms"], summary["lat_p95_ms"], duration_ms,
-                         json.dumps(kb_snapshot, ensure_ascii=False), note or "",
-                         summary["refusal_rate"], judged, n_answerable))
-            run_id = cur.lastrowid
-            for r in results:
-                cur.execute("""INSERT INTO eval_results
-                               (run_id, case_id, question, expected_doc, hit, first_rank,
-                                retrieved, recall5, ndcg5, expected_docs, duration_ms,
-                                answer, judge)
-                               VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
-                            (run_id, r["case_id"], r["question"], r["expected_doc"],
-                             r["hit"], r["first_rank"],
-                             json.dumps(r["retrieved"], ensure_ascii=False),
-                             r["recall5"], r["ndcg5"],
-                             json.dumps(r["expected_docs"], ensure_ascii=False),
-                             r["duration_ms"], r["answer"],
-                             json.dumps(r["judge"], ensure_ascii=False)))
+                         n_answerable,
+                         json.dumps({"status": "done",
+                                     "hallucination_pass": halluc_pass},
+                                    ensure_ascii=False),
+                         run_id))
         db.commit()
         summary["run_id"] = run_id
         return summary
     finally:
         db.close()
 
-def run_generation_eval(variant: str, note: str = "", rewrite: bool = False):
+def run_generation_eval(variant: str, note: str = "", rewrite: bool = False,
+                        limit: int = None, resume: bool = False):
     """生成层评测（同步路径，sync=true 或冒烟用）：直接跑完返回 summary"""
-    return _run_generation_core(variant, note, rewrite)
+    return _run_generation_core(variant, note, rewrite, limit=limit, resume=resume)
 
 # ---------------------------------------------------------------------------
-# 生成评测异步 job：进程内存表 + daemon 线程
-# 单进程 uvicorn 专用——多 worker 部署要换 DB/Redis 做任务表
+# Agent 工具调用评测（Tool Call Accuracy / Args-F1）——RAGAS 2025-12 Agent 指标口径的自研版
+# 用例表 eval_agent_cases：question → expected_tool(+expected_args 子集)
+# 跑法：monkeypatch function_agent.execute_tool 为捕获桩（不打 Java/DB），真 LLM 选工具 →
+#       比对首次调用的工具名与参数 → hit 存 eval_results、准确率存 eval_runs.report_ext.agent
+# 全程真 LLM → 只能手动跑（token 预算约定），不做 CI 门禁。
+# ---------------------------------------------------------------------------
+def _ensure_agent_cases(cur) -> None:
+    try:
+        cur.execute("""CREATE TABLE IF NOT EXISTS eval_agent_cases (
+            id INT AUTO_INCREMENT PRIMARY KEY,
+            question VARCHAR(200) NOT NULL,
+            expected_tool VARCHAR(64) NOT NULL,
+            expected_args JSON NULL COMMENT '参数子集，逐键全等才算过',
+            is_active TINYINT NOT NULL DEFAULT 1,
+            created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4""")
+    except Exception:
+        pass
+
+
+def seed_agent_cases(cases: list) -> int:
+    """批量写入工具用例（幂等：同 question+tool 已存在则跳过）"""
+    db = get_db()
+    try:
+        with db.cursor() as cur:
+            _ensure_agent_cases(cur)
+            n = 0
+            for c in cases:
+                cur.execute("""SELECT id FROM eval_agent_cases
+                               WHERE question=%s AND expected_tool=%s""",
+                            (c["question"], c["expected_tool"]))
+                if cur.fetchone():
+                    continue
+                cur.execute("""INSERT INTO eval_agent_cases
+                               (question, expected_tool, expected_args)
+                               VALUES (%s,%s,%s)""",
+                            (c["question"], c["expected_tool"],
+                             json.dumps(c.get("expected_args") or {}, ensure_ascii=False)))
+                n += 1
+        db.commit()
+        return n
+    finally:
+        db.close()
+
+
+def run_agent_eval(limit: int = None) -> dict:
+    """跑工具调用评测：function_agent 真 LLM + execute_tool 捕获桩"""
+    from app.services.chat.agents import function_agent as fa_mod
+
+    db = get_db()
+    orig_exec = fa_mod.execute_tool
+    try:
+        with db.cursor() as cur:
+            _ensure_agent_cases(cur)
+            _ensure_report_ext(cur)
+            cur.execute("""SELECT id, question, expected_tool, expected_args
+                           FROM eval_agent_cases WHERE is_active=1 ORDER BY id""")
+            cases = cur.fetchall()
+            if limit:
+                cases = cases[:int(limit)]
+            if not cases:
+                raise HTTPException(400, "还没有工具用例，先跑 scripts/seed_eval_agent_cases.py")
+            cur.execute("""INSERT INTO eval_runs
+                           (variant, case_count, top_k, rewrite, mode, hit1, recall5, mrr,
+                            ndcg5, duration_ms, note, report_ext)
+                           VALUES ('A',%s,0,0,'agent',0,0,0,0,0,%s,%s)""",
+                        (len(cases), "tool-call eval",
+                         json.dumps({"status": "running"}, ensure_ascii=False)))
+            run_id = cur.lastrowid
+            db.commit()
+
+        captured = []
+
+        def _capture(name, params):
+            captured.append({"tool": name, "args": params or {}})
+            return {"ok": True, "mock": True,
+                    "message": "（评测桩：工具已模拟执行，不触达真实业务）"}
+
+        fa_mod.execute_tool = _capture
+        results = []
+        try:
+            for c in cases:
+                captured.clear()
+                state = {"user_message": c["question"], "messages": [],
+                         "sentiment": "neutral"}
+                try:
+                    fa_mod.function_agent(state)
+                except Exception as e:
+                    log_err = str(e)[:120]
+                else:
+                    log_err = None
+                first = captured[0] if captured else None
+                exp_args = _loads(c["expected_args"]) or {}
+                args_ok = True
+                if first and exp_args:
+                    for k, v in exp_args.items():
+                        got = (first["args"] or {}).get(k)
+                        if str(got) != str(v):
+                            args_ok = False
+                            break
+                passed = bool(first) and first["tool"] == c["expected_tool"] and args_ok
+                results.append({
+                    "case_id": c["id"], "question": c["question"],
+                    "hit": 1 if passed else 0, "first_rank": None,
+                    "retrieved": None, "recall5": None, "ndcg5": None,
+                    "expected_docs": [], "duration_ms": None,
+                    "answer": None,
+                    "judge": {"expected_tool": c["expected_tool"],
+                              "called_tool": first["tool"] if first else None,
+                              "called_args": (first or {}).get("args") or {},
+                              "args_ok": args_ok, "error": log_err},
+                })
+        finally:
+            fa_mod.execute_tool = orig_exec
+
+        n = len(results)
+        acc = round(sum(r["hit"] for r in results) / n, 4) if n else None
+        per_tool = {}
+        for r in results:
+            t = r["judge"]["expected_tool"]
+            b = per_tool.setdefault(t, {"n": 0, "pass": 0})
+            b["n"] += 1
+            b["pass"] += r["hit"]
+
+        with db.cursor() as cur:
+            for r in results:
+                cur.execute("""INSERT INTO eval_results
+                               (run_id, case_id, question, expected_doc, hit, first_rank,
+                                retrieved, recall5, ndcg5, expected_docs, duration_ms,
+                                answer, judge)
+                               VALUES (%s,%s,%s,NULL,%s,NULL,NULL,NULL,NULL,NULL,NULL,NULL,%s)""",
+                            (run_id, r["case_id"], r["question"], r["hit"],
+                             json.dumps(r["judge"], ensure_ascii=False)))
+            cur.execute("""UPDATE eval_runs SET hit1=%s, report_ext=%s WHERE id=%s""",
+                        (acc,
+                         json.dumps({"status": "done",
+                                     "agent": {"tool_accuracy": acc, "n": n,
+                                               "per_tool": per_tool}},
+                                    ensure_ascii=False),
+                         run_id))
+        db.commit()
+        return {"run_id": run_id, "mode": "agent", "case_count": n,
+                "tool_accuracy": acc, "per_tool": per_tool}
+    finally:
+        fa_mod.execute_tool = orig_exec  # 双保险还原
+        db.close()
+
+
+# ---------------------------------------------------------------------------
+# RAGAS 生成层四分（faithfulness / context_precision / answer_relevancy / answer_correctness）
+# 离线模式：复用 generation run 已存的 answer + retrieved 全文 + eval_cases.ground_truth，
+# 不重新生成答案（答案漂移会让指标不可比）。40 条/批断点（var/ragas_ckpt_{run_id}.json），
+# 中断后重跑同 run_id 自动跳过已完成批（指纹=case_id 序列）。
+# LLM 接 mimo smart 档（LangchainLLMWrapper bypass_n——mimo 不支持 n 参数，进销存同款坑）；
+# Embeddings 接本地 bge（answer_relevancy 的语义相似度要用）。
+# ---------------------------------------------------------------------------
+def run_ragas(run_id: int, limit: int = None) -> dict:
+    """对某次 generation run 的结果跑 RAGAS 四分，分数合并进 eval_runs.report_ext.ragas"""
+    db = get_db()
+    try:
+        with db.cursor() as cur:
+            cur.execute("""SELECT id, mode, report_ext FROM eval_runs WHERE id=%s""", (run_id,))
+            run = cur.fetchone()
+            if not run:
+                raise HTTPException(404, "run 不存在")
+            if run["mode"] != "generation":
+                raise HTTPException(400, "RAGAS 只能对 generation 模式的 run 跑")
+            cur.execute("""SELECT r.case_id, r.question, r.answer, r.retrieved, c.ground_truth
+                           FROM eval_results r
+                           JOIN eval_cases c ON c.id = r.case_id
+                           WHERE r.run_id = %s AND c.is_answerable = 1 AND c.is_active = 1
+                           ORDER BY r.case_id""", (run_id,))
+            rows = cur.fetchall()
+
+        samples = []
+        re_retrieved = 0
+        limit = int(limit) if limit else None
+        for r in rows:
+            if limit and len(samples) >= limit:
+                break  # limit 必须在重检索之前生效（否则白算 100 条）
+            gt = (r["ground_truth"] or "").strip()
+            if not gt or not (r["answer"] or "").strip():
+                continue
+            retr = _loads(r["retrieved"]) or {}
+            items = retr.get("items") or []
+            contexts = [it.get("content") for it in items if it.get("content")]
+            if not contexts:
+                # 旧 run 没存全文 → 按当时的查询重检索（同索引同参数，漂移可接受，计数上报）
+                from app.services.rag.retriever import hybrid_search
+                hits = hybrid_search(retr.get("query_used") or r["question"], top_k=TOP_K)
+                contexts = [(h.get("content") or "") for h in hits]
+                re_retrieved += 1
+            samples.append({
+                "case_id": r["case_id"],
+                "question": r["question"],
+                "answer": r["answer"],
+                "contexts": contexts,
+                "ground_truth": gt,
+            })
+        if not samples:
+            raise HTTPException(400, "没有可评的正例（缺 answer/ground_truth）")
+
+        # ---- RAGAS 接线（参考进销存 ragas_block）----
+        os.environ.setdefault("HF_HUB_OFFLINE", "1")
+        os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
+        import hashlib
+        from datasets import Dataset
+        from ragas import evaluate
+        from ragas.metrics import (answer_correctness, answer_relevancy,
+                                   context_precision, faithfulness)
+        from langchain_core.embeddings import Embeddings as LCEmbeddings
+        from langchain_openai import ChatOpenAI
+        from ragas.llms.base import LangchainLLMWrapper
+        from app.services.chat.model_router import MODELS
+        from app.services.knowledge_base.embedding import embed_text
+
+        smart = MODELS["smart"]
+        chat = ChatOpenAI(base_url=smart["base_url"], api_key=smart["api_key"],
+                          model=smart["model"], temperature=0, max_tokens=2048)
+        chat = LangchainLLMWrapper(chat, bypass_n=True)
+
+        class _Bge(LCEmbeddings):
+            def embed_documents(self, texts):
+                return [embed_text(t) for t in texts]
+
+            def embed_query(self, text):
+                return embed_text(text)
+
+        kwargs = dict(metrics=[faithfulness, answer_relevancy,
+                               context_precision, answer_correctness],
+                      llm=chat, embeddings=_Bge())
+        try:
+            from ragas.run_config import RunConfig
+            kwargs["run_config"] = RunConfig(max_workers=4)
+        except Exception:
+            pass
+
+        # ---- 断点：40/批，指纹 = case_id 序列 ----
+        ckpt_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                                 "var", f"ragas_ckpt_{run_id}.json")
+        os.makedirs(os.path.dirname(ckpt_path), exist_ok=True)
+        BATCH = 40
+        batches = [samples[i:i + BATCH] for i in range(0, len(samples), BATCH)]
+        key = hashlib.sha1(",".join(str(s["case_id"]) for s in samples).encode()).hexdigest()[:16]
+        done = {}
+        if os.path.exists(ckpt_path):
+            try:
+                ck = json.load(open(ckpt_path, encoding="utf-8"))
+                if ck.get("key") == key:
+                    done = {b["id"]: b["scores"] for b in ck.get("batches", [])}
+            except Exception:
+                done = {}
+
+        all_scores = []
+        for bi, batch in enumerate(batches):
+            if bi in done:
+                all_scores.extend(done[bi])
+                continue
+            ds = Dataset.from_list([{k: s[k] for k in
+                                     ("question", "answer", "contexts", "ground_truth")}
+                                    for s in batch])
+            res = evaluate(ds, **kwargs)
+            row_scores = getattr(res, "scores", None) or []
+            done[bi] = row_scores
+            all_scores.extend(row_scores)
+            json.dump({"key": key,
+                       "batches": [{"id": i, "scores": s} for i, s in sorted(done.items())]},
+                      open(ckpt_path, "w", encoding="utf-8"), ensure_ascii=False)
+
+        # ---- 逐行均值（None 跳过）----
+        def _mean(metric):
+            vals = [row.get(metric) for row in all_scores if row.get(metric) is not None]
+            return round(sum(vals) / len(vals), 4) if vals else None
+
+        ragas_out = {
+            "faithfulness": _mean("faithfulness"),
+            "context_precision": _mean("context_precision"),
+            "answer_relevancy": _mean("answer_relevancy"),
+            "answer_correctness": _mean("answer_correctness"),
+            "n": len(all_scores),
+            "re_retrieved": re_retrieved,
+        }
+
+        # ---- 合并进 report_ext（保留 status/hallucination_pass 等既有字段）----
+        with db.cursor() as cur:
+            cur.execute("SELECT report_ext FROM eval_runs WHERE id=%s", (run_id,))
+            ext = _loads(cur.fetchone()["report_ext"]) or {}
+            ext["ragas"] = ragas_out
+            cur.execute("UPDATE eval_runs SET report_ext=%s WHERE id=%s",
+                        (json.dumps(ext, ensure_ascii=False), run_id))
+        db.commit()
+        return ragas_out
+    finally:
+        db.close()
+
+
+# ---------------------------------------------------------------------------
+# 生成评测异步 job：状态存 Redis（eval:genjob:{id} JSON，TTL 48h）+ daemon 线程
+# 多 worker 部署可见同一任务表（旧版进程内存表多 worker 失效）；Redis 不可用 fail-open 回内存表。
 # --reload 改文件会杀工作线程 → get_job 用 45 分钟超时兜底，防 job 永挂 running
 # ---------------------------------------------------------------------------
-_GEN_JOBS = {}  # job_id -> {status, done, total, phase, run_id, error, started_at}
+import json as _json
+
+from app.services.shared.redis_client import get_redis
+
+_GEN_JOBS = {}  # fail-open 兜底（Redis 挂时的单进程内存表）
+_JOB_TTL = 48 * 3600
 _JOB_TIMEOUT_SECONDS = 45 * 60
 
-def start_generation_job(variant: str, note: str = "", rewrite: bool = False):
+
+def _job_key(job_id: str) -> str:
+    return f"eval:genjob:{job_id}"
+
+
+def _job_put(job_id: str, job: dict) -> None:
+    try:
+        get_redis().set(_job_key(job_id), _json.dumps(job, ensure_ascii=False), ex=_JOB_TTL)
+    except Exception:
+        _GEN_JOBS[job_id] = job  # fail-open
+
+
+def _job_get(job_id: str) -> dict | None:
+    try:
+        raw = get_redis().get(_job_key(job_id))
+        if raw:
+            return _json.loads(raw)
+        return _GEN_JOBS.get(job_id)
+    except Exception:
+        return _GEN_JOBS.get(job_id)
+
+
+def _job_running_exists() -> bool:
+    """是否已有 running 任务（跨 worker 可见）；超 45 分钟的 running 视为僵尸（线程已死）不挡新任务。"""
+    def _alive(j: dict) -> bool:
+        return (j.get("status") == "running"
+                and time.time() - j.get("started_at", 0) <= _JOB_TIMEOUT_SECONDS)
+
+    try:
+        r = get_redis()
+        for key in r.scan_iter("eval:genjob:*"):
+            raw = r.get(key)
+            if raw and _alive(_json.loads(raw)):
+                return True
+        return False
+    except Exception:
+        return any(_alive(j) for j in _GEN_JOBS.values())
+
+
+def start_generation_job(variant: str, note: str = "", rewrite: bool = False,
+                         limit: int = None, resume: bool = False):
     """起一个生成评测后台任务；已有 running 任务时 409（生成评测共用检索漏斗，跑并行没意义还互相抢 LLM 配额）"""
-    # 清理 1 小时前结束的任务记录，防内存表无限增长
-    now = time.time()
-    for k in [k for k, j in _GEN_JOBS.items()
-              if j["status"] != "running" and now - j["started_at"] > 3600]:
-        del _GEN_JOBS[k]
-    for j in _GEN_JOBS.values():
-        if j["status"] == "running":
-            raise HTTPException(409, "已有生成评测在跑，请等它完成再发起")
+    if _job_running_exists():
+        raise HTTPException(409, "已有生成评测在跑，请等它完成再发起")
     job_id = uuid.uuid4().hex[:8]
-    _GEN_JOBS[job_id] = {
+    job = {
         "status": "running", "done": 0, "total": 0,
         "phase": "线程启动中", "run_id": None, "error": None,
         "started_at": time.time(),
     }
-    threading.Thread(target=_gen_job_worker, args=(job_id, variant, note, rewrite),
+    _job_put(job_id, job)
+    threading.Thread(target=_gen_job_worker,
+                     args=(job_id, variant, note, rewrite, limit, resume),
                      daemon=True).start()
     return {"job_id": job_id}
 
-def _gen_job_worker(job_id: str, variant: str, note: str, rewrite: bool):
-    """后台工作线程：跑生成评测核心，进度写进内存 job 表；异常落 error 状态由前端轮询发现"""
-    job = _GEN_JOBS[job_id]
+
+def _gen_job_worker(job_id: str, variant: str, note: str, rewrite: bool,
+                     limit: int = None, resume: bool = False):
+    """后台工作线程：跑生成评测核心，进度写 Redis job 表；异常落 error 状态由前端轮询发现"""
+    job = _job_get(job_id) or {"started_at": time.time()}
     try:
         def progress_cb(done, total, phase):
             job["done"] = done
             job["total"] = total
             job["phase"] = phase
-        summary = _run_generation_core(variant, note, rewrite, progress_cb=progress_cb)
+            _job_put(job_id, job)
+        summary = _run_generation_core(variant, note, rewrite, progress_cb=progress_cb,
+                                       limit=limit, resume=resume)
         job["run_id"] = summary["run_id"]
         job["status"] = "done"
         job["phase"] = "完成"
@@ -576,16 +1009,20 @@ def _gen_job_worker(job_id: str, variant: str, note: str, rewrite: bool):
         job["status"] = "error"
         job["error"] = str(e)[:200]
         job["phase"] = "失败"
+    finally:
+        _job_put(job_id, job)
+
 
 def get_job(job_id: str):
-    """查任务进度（前端 5s 轮询）；服务重启后任务表清空 → 404；running 超 45 分钟判 error"""
-    job = _GEN_JOBS.get(job_id)
+    """查任务进度（前端 5s 轮询）；任务表在 Redis——重启/多 worker 都可见；running 超 45 分钟判 error"""
+    job = _job_get(job_id)
     if not job:
-        raise HTTPException(404, "任务已失效（服务重启会清空内存任务表，请重新发起）")
+        raise HTTPException(404, "任务已失效（任务表保存 48 小时，请重新发起）")
     if job["status"] == "running" and time.time() - job["started_at"] > _JOB_TIMEOUT_SECONDS:
         job["status"] = "error"
         job["error"] = "超过45分钟未完成（多半是 uvicorn --reload 重启杀掉了工作线程）"
         job["phase"] = "超时"
+        _job_put(job_id, job)
     return dict(job)
 
 def list_runs():
@@ -596,11 +1033,12 @@ def list_runs():
             cur.execute("""SELECT id, created_at, variant, case_count, top_k, rewrite, mode,
                                   hit1, recall5, mrr, ndcg5, faithfulness, relevance,
                                   lat_p50_ms, lat_p95_ms, duration_ms, kb_snapshot, note,
-                                  refusal_rate, judged_count, answerable_count
+                                  refusal_rate, judged_count, answerable_count, report_ext
                            FROM eval_runs ORDER BY id DESC LIMIT 50""")
             rows = cur.fetchall()
             for r in rows:
                 r["kb_snapshot"] = _loads(r["kb_snapshot"]) or {}
+                r["report_ext"] = _loads(r["report_ext"]) or {}
             return rows
     finally:
         db.close()
@@ -658,12 +1096,13 @@ def get_run_detail(run_id: int):
             cur.execute("""SELECT id, created_at, variant, case_count, top_k, rewrite, mode,
                                   hit1, recall5, mrr, ndcg5, faithfulness, relevance,
                                   lat_p50_ms, lat_p95_ms, duration_ms, kb_snapshot, note,
-                                  refusal_rate, judged_count, answerable_count
+                                  refusal_rate, judged_count, answerable_count, report_ext
                            FROM eval_runs WHERE id=%s""", (run_id,))
             run = cur.fetchone()
             if not run:
                 raise HTTPException(404, "评测记录不存在")
             run["kb_snapshot"] = _loads(run["kb_snapshot"]) or {}
+            run["report_ext"] = _loads(run["report_ext"]) or {}
             # LEFT JOIN 带出 category/is_answerable：用例后来被删也不影响历史明细
             cur.execute("""SELECT r.id, r.case_id, r.question, r.expected_doc, r.hit, r.first_rank,
                                   r.retrieved, r.recall5, r.ndcg5, r.expected_docs, r.duration_ms,

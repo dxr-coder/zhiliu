@@ -23,6 +23,7 @@ node_modules/
 
 # ========== 数据与运行时 ==========
 zhiliu/backend/var/
+zhiliu/server/**/var/
 *.sqlite3
 
 # ========== IDE ==========
@@ -68,6 +69,16 @@ zhiliu/server/**/target/
 zhiliu/web/vite.log
 zhiliu/web/_*.py
 *.b64
+
+# ========== 不相关目录 ==========
+_research/
+_research2/
+_research3/
+_web/
+smartflow/
+
+# ========== 面试文档（含个人信息，不入库） ==========
+zhiliu/docs/interview/
 
 # ========== 其他项目（不进本仓库） ==========
 ledgerlens/

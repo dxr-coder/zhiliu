@@ -7,6 +7,7 @@ import {
   Sun, Moon, LogOut, Command, Briefcase, Bell } from 'lucide-vue-next'
 import { useAuth, ensureUserLoaded } from '../../composables/useAuth'
 import { useTheme } from '../../composables/useTheme'
+import { useNotifyStream } from '../../composables/useNotifyStream'
 import { javaApi, javaLoggedIn } from '../../api/java'
 import AppAvatar from '../ui/AppAvatar.vue'
 
@@ -52,11 +53,27 @@ const pollUnread = async () => {
     unread.value = (r.data.data && r.data.data.count) || 0
   } catch { /* 静默 */ }
 }
+// 实时通知：SSE 事件驱动（推送即弹 toast + 立即刷未读），与 30s 轮询互补
+const notify = useNotifyStream((e) => {
+  if (!e || typeof e !== 'object') return
+  if (e.type === 'notice') {
+    toast.info(e.title || '新通知')
+  } else if (e.ticket_no) {
+    // 订阅工单的事件 fan-out：created/sla_breach/迁移……
+    toast.info(`工单 ${e.ticket_no} · ${e.title || e.type}`)
+  }
+  pollUnread()
+})
+
 onMounted(() => {
   pollUnread()
   noticeTimer = setInterval(pollUnread, 30000)
+  notify.start()
 })
-onUnmounted(() => { if (noticeTimer) clearInterval(noticeTimer) })
+onUnmounted(() => {
+  if (noticeTimer) clearInterval(noticeTimer)
+  notify.stop()
+})
 </script>
 
 <template>

@@ -5,19 +5,75 @@
 - **后端**：uvicorn 单进程，localhost:8000
 - **数据库**：MySQL 8.0（连接池 maxconnections=20）
 - **缓存**：Redis 7（AOF 持久化）
+- **向量库**：Milvus Lite（var/milvus/zhiliu_rag.db，jieba BM25 + bge-m3 dense）
 - **压测工具**：Locust（单进程 gevent 模式）
-- **测试账号**：dxr（admin 角色）
+- **测试账号**：dxr（admin 角色，限流白名单 UNLIMITED_ROLES）
 
 ## 场景设计
 
 | 场景 | tag | 并发 | 时长 | 测什么 |
 |------|-----|------|------|--------|
-| CRUD 基础设施 | `crud` | 20 | 2min | MySQL+Redis 读写性能 |
-| Mock 聊天 | `chat-mock` | 10 | 2min | LLM 编排链路开销 |
-| 真实聊天 | `chat-real` | 3 | 1min | 端到端延迟（受 LLM API 限制） |
-| 健康检查 | `health` | 50 | 1min | 最轻量端点吞吐上限 |
+| CRUD 基础设施 | `crud` | 20 | 90s | MySQL+Redis 读写性能（Python 存活端点） |
+| Mock 聊天 | `chat-mock` | 10 | 60s | 语义缓存命中路径 + 编排链路开销 |
+| 真实聊天 | `chat-real` | 3 | 1min | 端到端延迟（受 LLM API 限制，需人工触发） |
+| 健康检查 | `health` | 50 | 60s | 最轻量端点吞吐上限 |
 
-## CRUD 场景结果（20 并发，2 分钟）
+> **2026-12-15 复测说明**：工单/资产路由已迁 Java（B9 下线），locustfile 的 crud 场景
+> 换成 Python 存活端点（/conversations、/stats/*、/auth/me、/health）。
+> 登录限流 5/min/IP → 脚本改为**模块级预取一个共享 token**（JWT 无状态，多虚拟用户共用合法）。
+> 原始 CSV：`loadtest/results/{health,crud,chat-mock}_stats.csv`。
+
+## 2026-12-15 复测结果（当前端点）
+
+### health（50 并发，60s）
+
+| 指标 | 值 |
+|------|-----|
+| GET /health 请求数 | 1393（0 失败） |
+| 吞吐 | **23.5 req/s**（受 locust wait_time 1-3s 限制，非容量上限） |
+| P50 / P95 / P99 | **3ms / 6ms / 13ms** |
+| POST /auth/login（on_start） | P50≈2.0s，bcrypt cost=12 设计使然；50 用户齐登触发 5/min/IP 登录限流 429（已用共享 token 方案规避） |
+
+### CRUD（20 并发，90s，868 请求 0 失败）
+
+| 接口 | 请求数 | P50 | P95 | 说明 |
+|------|--------|-----|-----|------|
+| GET /conversations | 304 | 10ms | 15ms | MySQL 会话列表读 |
+| POST /conversations | 98 | 10ms | 15ms | 写路径（query 接参） |
+| GET /stats/hot-questions | 165 | 7ms | 11ms | Redis ZSet 读 |
+| GET /stats/overview | 114 | 10ms | 19ms | 聚合查询（最重读） |
+| GET /auth/me | 102 | 7ms | 11ms | JWT 解析 + 角色查询 |
+| GET /health | 85 | 3ms | 6ms | 极轻量 |
+
+- 聚合：P50=9ms / P95=14ms / 0% 失败
+- **~1% 尾延迟 ≈2s**：各接口 P99 都落在 ~2000ms（疑 uvicorn keep-alive/GC 毛刺），P98 及以下全部 <20ms
+- 登录延迟 2.0-2.3s：bcrypt cost=12 安全设计，不是性能问题
+
+### chat-mock（10 并发，60s，缓存已预热）
+
+| 指标 | 值 |
+|------|-----|
+| 请求数 | 282（0 失败） |
+| P50 / P95 / P99 | **10ms / 20ms / 2100ms** |
+| 吞吐 | 4.7 req/s（wait_time 1-3s 限制） |
+
+**冷热对比**（首次未预热跑，36 请求）：缓存命中 P50=13ms，**未命中走完整评分链路 26-77s**
+（查询改写 → grade_documents → 生成 → 幻觉评级 → 答案评级，4-5 次串行 LLM 调用）。
+结论：**稳态延迟由缓存命中主导（10ms 级），单次未命中的成本由 LLM API 串行调用决定**——
+这正是「缓存优先 + 评分闭环」架构的预期形态。
+
+### 压测结论（2026-12-15）
+
+1. 本地基础设施（MySQL+Redis+JWT）在 20-50 并发下毫无压力，P95 ≤ 20ms
+2. 聊天链路稳态（缓存命中）P50=10ms；未命中成本 26-77s 全在外部 LLM API
+3. 尾延迟 ~2s（~1%）值得后续观察，不影响 P95
+4. 登录限流 5/min/IP 对压测是硬约束——脚本已改共享 token，这也是限流生效的旁证
+
+---
+
+## 历史报告（2026 初测，端点已迁 Java 的部分仅存档）
+
+### CRUD 场景结果（20 并发，2 分钟）
 
 ### 延迟分布
 
@@ -43,7 +99,7 @@
 
 ### GPU vs CPU 对比
 
-embedding（bge-small-zh）+ reranker（bge-reranker）两个本地模型，从 CPU 迁移到 RTX 3050 GPU 后的对比：
+embedding（bge-small-zh，历史对比；现行 bge-m3）+ reranker（bge-reranker）两个本地模型，从 CPU 迁移到 RTX 3050 GPU 后的对比：
 
 | 指标 | CPU 基线 | GPU | 提升 |
 |------|---------|-----|------|

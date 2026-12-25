@@ -11,8 +11,6 @@ load_dotenv()
 
 from fastapi import FastAPI
 from app.routes.auth.auth import router as auth_router
-from app.routes.tickets.ticket import router as ticket_router
-from app.routes.chat.transfer import router as transfer_router
 from app.routes.knowledge_base.pdf import router as pdf_router
 from app.routes.chat.chat import router as chat_router
 from app.routes.chat.conversation import router as conversation_router
@@ -25,11 +23,12 @@ from app.services.tickets.sla_engine import start_sla_scheduler, stop_sla_schedu
 from app.routes.quality.feedback import router as feedback_router
 from app.routes.tickets.audit import router as audit_router
 from app.routes.quality.ab_test import router as ab_router
-from app.routes.business.asset import router as asset_router
 from app.routes.quality.csat import router as csat_router
 from app.routes.quality.eval import router as eval_router
 from app.routes.chat.metrics import router as metrics_router
 from app.routes.ai.points import router as ai_points_router
+from app.routes.observability.events import router as events_router
+from app.services.tickets.event_bus import start_consumer, stop_consumer
 
 from app.config import JWT_SECRET
 
@@ -40,7 +39,9 @@ async def lifespan(app: FastAPI):
     if not JWT_SECRET:
         raise RuntimeError("JWT_SECRET 环境变量未配置，拒绝启动。请在 .env 中设置一个足够长的随机密钥。")
     start_sla_scheduler()
+    start_consumer()  # 工单事件消费组（Stream → 动态/订阅推送）
     yield
+    stop_consumer()
     stop_sla_scheduler()
 
 
@@ -58,18 +59,17 @@ app = FastAPI(
 app.add_middleware(TraceMiddleware)
 # 注册路由：每个 router 自带 prefix，最终路径 = prefix + 接口路径
 app.include_router(auth_router)
-# app.include_router(ticket_router)  # LEGACY 下线：业务在 Java
-# app.include_router(transfer_router)  # LEGACY 下线：业务在 Java
+# LEGACY 下线路由（业务在 Java）：tickets/ticket.py、chat/transfer.py、business/asset.py 已不注册
 app.include_router(pdf_router)
 app.include_router(chat_router)
 app.include_router(conversation_router)
 app.include_router(user_router)
 app.include_router(document_router)
 app.include_router(stats_router)
+app.include_router(events_router)  # SSE 实时事件 + 工单订阅
 app.include_router(feedback_router)
 app.include_router(audit_router)
 app.include_router(ab_router)
-# app.include_router(asset_router)  # LEGACY 下线：业务在 Java
 app.include_router(csat_router)
 app.include_router(eval_router)
 # /metrics 不鉴权，Prometheus server 内网 scrape 用（K8s 里走 Service 不暴露公网）

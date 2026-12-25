@@ -226,12 +226,54 @@ const onHeroLeave = () => {
   heroTilt.value = false
 }
 
+// ── AI 洞察（A5 质检 / A6 洞察 / 总开关）──
+const aiEnabled = ref(null)
+const aiBusy = ref('')
+const aiReport = ref(null)
+const loadAiSwitch = async () => {
+  try {
+    const r = await api.get('/ai/v1/switch')
+    aiEnabled.value = !!r.data?.enabled
+  } catch { aiEnabled.value = null }
+}
+const toggleAiSwitch = async () => {
+  try {
+    const r = await api.post('/ai/v1/switch', { enabled: !aiEnabled.value })
+    aiEnabled.value = !!r.data?.enabled
+  } catch { /* 静默 */ }
+}
+const runQcSample = async () => {
+  aiBusy.value = 'qc'; aiReport.value = null
+  try {
+    const r = await api.post('/ai/v1/qc_sample', { limit: 20 })
+    aiReport.value = { kind: 'qc', data: r.data || {} }
+  } catch { aiReport.value = { kind: 'qc', data: { degraded: true, reason: '请求失败' } } }
+  finally { aiBusy.value = '' }
+}
+const runInsight = async () => {
+  aiBusy.value = 'insight'; aiReport.value = null
+  try {
+    const r = await api.post('/ai/v1/insight', { days: 7 })
+    aiReport.value = { kind: 'insight', data: r.data || {} }
+  } catch { aiReport.value = { kind: 'insight', data: { degraded: true, reason: '请求失败' } } }
+  finally { aiBusy.value = '' }
+}
+
 onMounted(() => {
   load()
+  loadAiSwitch()
   window.addEventListener('resize', onResize)
+  // 工单动态轻刷新（Stream 消费组写 Redis List；15s 拉一次足够，事件另走全局 SSE toast）
+  feedTimer = setInterval(async () => {
+    try {
+      const r = await api.get('/events/feed?n=10')
+      feed.value = r.data?.items || []
+    } catch { /* 静默 */ }
+  }, 15000)
 })
 onUnmounted(() => {
   window.removeEventListener('resize', onResize)
+  if (feedTimer) clearInterval(feedTimer)
   chart?.dispose()
   chart = null
 })
@@ -392,6 +434,72 @@ onUnmounted(() => {
           <div><span class="text-ink-faint">转人工率</span><div class="font-medium">{{ opsDash.transferRate ?? '—' }}</div></div>
           <div><span class="text-ink-faint">Token 成本</span><div class="font-medium">{{ opsDash.tokenCostDaily ?? '—' }}</div></div>
         </div>
+      </div>
+    </div>
+
+    <!-- 工单实时动态（Redis Stream 消费组 → feed List） -->
+    <div class="rounded-card bg-surface border border-line p-5 mt-4">
+      <div class="flex items-center justify-between mb-3">
+        <p class="text-sm font-medium text-ink">工单实时动态</p>
+        <span class="text-[11px] text-ink-3">Stream · cg:ai_worker</span>
+      </div>
+      <div v-if="!feed.length" class="text-sm text-ink-faint">暂无事件（工单创建/升级/SLA 破线会实时进来）</div>
+      <ul v-else class="space-y-2 text-sm">
+        <li v-for="(f, i) in feed" :key="i" class="flex items-center gap-2.5">
+          <span
+            class="px-1.5 py-0.5 rounded text-[10px] font-medium shrink-0"
+            :class="f.type === 'sla_breach' ? 'bg-red-500/15 text-red-600' : 'bg-brand/15 text-brand-strong'"
+          >{{ f.type === 'sla_breach' ? 'SLA' : f.type === 'created' ? '新建' : f.type }}</span>
+          <span class="font-mono text-xs text-ink-2 shrink-0">{{ f.ticket_no }}</span>
+          <span class="text-ink truncate">{{ f.title }}</span>
+          <span class="text-[11px] text-ink-3 ml-auto shrink-0 tabular-nums">{{ (f.at || '').replace('T', ' ').slice(5, 16) }}</span>
+        </li>
+      </ul>
+    </div>
+
+    <!-- AI 洞察（A5 质检抽检 / A6 运营洞察 / AI 总开关） -->
+    <div class="rounded-card bg-surface border border-line p-5 mt-4">
+      <div class="flex items-center justify-between mb-3">
+        <p class="text-sm font-medium text-ink">AI 洞察</p>
+        <div class="flex items-center gap-2">
+          <span class="text-[11px] text-ink-3">AI 点位总开关</span>
+          <button
+            class="px-2 py-0.5 rounded-full text-[11px] border transition"
+            :class="aiEnabled ? 'bg-emerald-500/15 text-emerald-600 border-emerald-500/30' : 'bg-red-500/15 text-red-600 border-red-500/30'"
+            @click="toggleAiSwitch"
+          >{{ aiEnabled === null ? '…' : aiEnabled ? '开' : '降级' }}</button>
+        </div>
+      </div>
+      <div class="flex flex-wrap gap-2 mb-3">
+        <button class="px-3 py-1.5 rounded-lg border border-line text-sm hover:border-ink-3/50 disabled:opacity-50"
+                :disabled="aiBusy" @click="runQcSample">{{ aiBusy === 'qc' ? '抽检中…' : '质检抽检（近20单）' }}</button>
+        <button class="px-3 py-1.5 rounded-lg border border-line text-sm hover:border-ink-3/50 disabled:opacity-50"
+                :disabled="aiBusy" @click="runInsight">{{ aiBusy === 'insight' ? '生成中…' : '运营洞察（近7天）' }}</button>
+      </div>
+      <div v-if="aiReport" class="text-sm space-y-2">
+        <template v-if="aiReport.kind === 'qc'">
+          <p>质检均分 <span class="font-semibold">{{ aiReport.data.avg_score }}</span><span class="text-ink-3">/100</span>
+            <span class="text-ink-3">（标题完整/有解决说明/非秒关，规则打分，共 {{ aiReport.data.n }} 单）</span></p>
+          <ul class="space-y-1">
+            <li v-for="(s, i) in (aiReport.data.samples || []).slice(0, 6)" :key="i" class="flex items-center gap-2 text-xs">
+              <span class="font-mono text-ink-2">{{ s.ticketNo }}</span>
+              <span class="truncate flex-1">{{ s.title }}</span>
+              <span class="shrink-0" :class="s.score >= 60 ? 'text-emerald-600' : 'text-amber-600'">{{ s.score }}/100</span>
+            </li>
+          </ul>
+        </template>
+        <template v-else-if="aiReport.kind === 'insight'">
+          <p class="text-ink-3 text-xs">近 {{ aiReport.data.period_days }} 天 · 只读聚合，不改单</p>
+          <ul class="space-y-1.5">
+            <li v-for="(sec, i) in (aiReport.data.sections || [])" :key="i" class="text-xs">
+              <span class="font-medium">{{ sec.title }}</span>：{{ sec.insight }}
+              <span class="text-ink-3">（{{ (sec.items || []).length }} 项）</span>
+            </li>
+          </ul>
+        </template>
+        <p v-if="aiReport.data && aiReport.data.degraded" class="text-amber-600 text-xs">
+          AI 已降级（{{ aiReport.data.reason || '开关关闭' }}），报告不可用
+        </p>
       </div>
     </div>
   </div>

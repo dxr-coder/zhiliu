@@ -36,6 +36,15 @@ def get_overview():
 
             cur.execute("SELECT COUNT(*) AS cnt FROM tickets WHERE DATE(created_at) = CURDATE()")
             today_tickets = cur.fetchone()['cnt']
+
+        # 今日 UV（HyperLogLog，中间件 PFADD；Redis 挂返回 0 不挡看板）
+        try:
+            import time as _t
+            from app.services.shared.redis_client import get_redis
+            uv_today = get_redis().pfcount("uv:" + _t.strftime("%Y%m%d"))
+        except Exception:
+            uv_today = 0
+
         return {
             "total_conversations": total_conversations,
             "total_tickets": total_tickets,
@@ -44,6 +53,7 @@ def get_overview():
             "ai_resolve_rate": float(ai_resolve_rate),
             "today_conversations": today_conversations,
             "today_tickets": today_tickets,
+            "uv_today": uv_today,
         }
     finally:
         db.close()

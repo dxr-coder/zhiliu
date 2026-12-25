@@ -101,3 +101,18 @@ def get_recent_traces(user_id: int = None, limit: int = 50) -> list:
             return cur.fetchall()  # 返回字典列表
     finally:
         db.close()
+
+
+def list_traces(limit: int = 50) -> list:
+    """最近请求链路列表（监控页用；admin 限定由路由层保证）。"""
+    db = get_db()
+    try:
+        with db.cursor() as cur:
+            cur.execute("""SELECT trace_id, user_id, method, path, status_code,
+                                  total_time, agent_name, sentiment, intent,
+                                  error_msg, created_at
+                           FROM request_traces ORDER BY id DESC LIMIT %s""",
+                        (int(limit),))
+            return cur.fetchall()
+    finally:
+        db.close()

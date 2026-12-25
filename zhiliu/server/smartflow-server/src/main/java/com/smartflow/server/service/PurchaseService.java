@@ -1,6 +1,5 @@
 package com.smartflow.server.service;
 
-import static com.smartflow.server.service.NumberGen.genNo;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -47,11 +46,14 @@ public class PurchaseService {
     private final NoticeService noticeService;
     private final AuditService auditService;
     private final ObjectMapper om = new ObjectMapper();
+    private final NumberGen numberGen;
 
     public PurchaseService(PurchaseRequestMapper purchaseMapper,
                            ApprovalEngine approvalEngine,
                            NoticeService noticeService,
-                           AuditService auditService) {
+                           AuditService auditService,
+                           NumberGen numberGen) {
+        this.numberGen = numberGen;
         this.purchaseMapper = purchaseMapper;
         this.approvalEngine = approvalEngine;
         this.noticeService = noticeService;
@@ -82,7 +84,7 @@ public class PurchaseService {
         body.setRequesterId(user.uid());
         body.setDeptId(user.deptId());
         body.setStatus("demand");
-        body.setDemandNo(genNo("P"));
+        body.setDemandNo(numberGen.genNo("P"));
         body.setCreatedAt(LocalDateTime.now());
         purchaseMapper.insert(body);
         auditService.record(user.uid(), "purchase.create", "purchase", body.getDemandNo(),
@@ -199,9 +201,8 @@ public class PurchaseService {
     @Transactional
     public PurchaseRequest markAccepted(LoginUser user, Long id) {
         PurchaseRequest p = loadOwnedOrManager(user, id);
-        if (!user.hasRole("finance") && !user.hasRole("agent") && !user.isAdmin()) {
-            throw new BusinessException(403, "仅财务/行政/管理员可验收");
-        }
+        // perm_code 落地：purchase:manage = role3 agent + role5 finance + admin（与旧判断集合一致）
+        com.smartflow.server.service.PermissionService.get().require(user, "purchase:manage");
         requireMove(p, "accepted");
         p.setStatus("accepted");
         p.setUpdatedAt(LocalDateTime.now());
@@ -238,8 +239,8 @@ public class PurchaseService {
             throw new BusinessException(404, "采购单不存在");
         }
         boolean owner = p.getRequesterId() != null && p.getRequesterId().equals(user.uid());
-        if (!owner && !user.isAdmin() && !user.hasRole("agent") && !user.hasRole("finance")) {
-            throw new BusinessException(403, "仅发起人/管理员/行政/财务可操作");
+        if (!owner) {
+            com.smartflow.server.service.PermissionService.get().require(user, "purchase:manage");
         }
         return p;
     }

@@ -17,8 +17,9 @@ def trace_log(stage: str, **fields):
     打一条带 trace_id 的结构化日志。
     用法：trace_log("llm_call", elapsed=1.2, tier="fast")
     """
+    import logging
     entry = {"trace_id": get_trace_id(), "stage": stage, **fields}
-    print(json.dumps(entry, ensure_ascii=False))
+    logging.getLogger("trace").info(json.dumps(entry, ensure_ascii=False))
 
 # ========== Token 用量累加 ==========
 # 以 trace_id 为 key 的 dict（不用 ContextVar，原因见文件头注释）

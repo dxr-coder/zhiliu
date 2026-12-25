@@ -51,7 +51,7 @@
           ┌───────────┼───────────┐
           ▼           ▼           ▼
     ┌──────────┐ ┌──────────┐ ┌──────────┐
-    │  MySQL   │ │ ChromaDB │ │  Redis   │
+    │  MySQL   │ │MilvusLite│ │  Redis   │
     │ 用户表   │ │ 向量存储  │ │ 缓存     │
     │ 对话记录  │ │          │ │ 限流     │
     │ 工单表   │ │          │ │ 预警     │
@@ -192,8 +192,8 @@
 - 意图分类 Agent：判断用户意图
 - 知识库 Agent：专门做 RAG 检索和回答
 - 工单 Agent：专门处理工单创建/查询/流转
-- Function Agent：7 个工具（查假期/报销/会议室/设备等）
-- 专科 Agent：HR / IT / 财务 / FAQ
+- Function Agent：16 个工具（查假期/报销/工单/审批/会议室/资产/公告/知识库等）
+- 专科 Agent：HR / IT / 财务 / FAQ / 资产 / 统计 / 变更
 
 **插件系统**
 - 新工具只需写一个文件，自动注册
@@ -235,7 +235,7 @@
 
 **CI/CD**
 - GitHub Actions：push → lint → test → build
-- 自动化回归测试（pytest 45 个用例）
+- 自动化回归测试（pytest 90 个用例 + CI eval-gate）
 
 **安全**
 - SQL 注入防护（参数化查询）
@@ -279,7 +279,7 @@
 - refresh token 轮换 + 复用检测
 
 **测试地基**
-- pytest 45 个用例，零外部依赖（fakeredis + FakeDB）
+- pytest 90 个用例，零外部依赖（fakeredis + FakeDB）
 - 覆盖：auth 轮换 / 限流边界 / 熔断三态 / RRF 公式 / 审批权限 / 缓存隔离
 
 **可观测性**
@@ -295,7 +295,7 @@
 
 **文档**
 - README（架构图 + 快速启动）
-- ERD（28 张表全景）
+- ERD（30 张表全景）
 - ARCHITECTURE（时序图 + 状态机）
 - TRADEOFFS（10 项技术取舍）
 

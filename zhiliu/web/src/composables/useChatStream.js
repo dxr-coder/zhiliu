@@ -1,7 +1,11 @@
 /**
- * useChatStream — SSE 流式对话
- * 协议：首行 JSON meta（agent_name/source/citations/message_id），其余为增量文本
- * 滚动：rAF 批量（每帧最多滚一次，替代逐 chunk nextTick）
+ * useChatStream — SSE 流式对话（JSONL 事件协议，与后端 stream_ctx 对齐）
+ * 协议：每行一个 JSON 事件——
+ *   {"type":"meta","agent_name","source","citations","message_id":null}
+ *   {"type":"token","text"}                 增量文本
+ *   {"type":"correction","text"}            评分不过，整段替换已吐内容
+ *   {"type":"done","message_id","status"}   收尾（message_id 此刻才落库可知）
+ * 滚动：rAF 批量（每帧最多滚一次）
  * 首发自动建会话；onFinished 刷新侧栏标题
  */
 import { ref, nextTick } from 'vue'
@@ -63,38 +67,45 @@ export function useChatStream(containerRef, { onNewConversation, onFinished } = 
 
       const reader = res.body.getReader()
       const decoder = new TextDecoder()
-      let firstLine = true
       let buffer = ''
+
+      const handleLine = (line) => {
+        if (!line) return
+        let ev
+        try {
+          ev = JSON.parse(line)
+        } catch (_) {
+          return // 脏行忽略（协议保证每行都是 JSON）
+        }
+        if (ev.type === 'meta') {
+          messages.value[idx].agent_name = ev.agent_name
+          if (ev.source) messages.value[idx].source = ev.source
+          if (ev.citations) messages.value[idx].citations = ev.citations
+        } else if (ev.type === 'token') {
+          messages.value[idx].content += ev.text || ''
+        } else if (ev.type === 'correction') {
+          messages.value[idx].content = ev.text || '' // 评分重试/拦截：整段替换
+        } else if (ev.type === 'done') {
+          if (ev.message_id) messages.value[idx].id = ev.message_id
+        }
+      }
 
       while (true) {
         const { done, value } = await reader.read()
         if (done) break
-        const text2 = decoder.decode(value, { stream: true })
-
-        if (firstLine) {
-          buffer += text2
-          const nl = buffer.indexOf('\n')
-          if (nl !== -1) {
-            try {
-              const meta = JSON.parse(buffer.slice(0, nl))
-              messages.value[idx].agent_name = meta.agent_name
-              if (meta.source) messages.value[idx].source = meta.source
-              if (meta.citations) messages.value[idx].citations = meta.citations
-              if (meta.message_id) messages.value[idx].id = meta.message_id
-            } catch (_) {}
-            const rest = buffer.slice(nl + 1)
-            if (rest) messages.value[idx].content += rest
-            firstLine = false
-            buffer = ''
-          }
-        } else {
-          messages.value[idx].content += text2
+        buffer += decoder.decode(value, { stream: true })
+        let nl
+        while ((nl = buffer.indexOf('\n')) !== -1) {
+          handleLine(buffer.slice(0, nl))
+          buffer = buffer.slice(nl + 1)
         }
         scrollToBottom()
       }
+      if (buffer) handleLine(buffer) // 尾行可能没有换行符
+      scrollToBottom()
     } catch (e) {
       error.value = e.message || '网络错误，请重试'
-      const i = messages.value.indexOf(assistantMsg)
+      const i = messages.value.indexOf(messages.value[idx])
       if (i >= 0) messages.value.splice(i, 1)
     } finally {
       loading.value = false

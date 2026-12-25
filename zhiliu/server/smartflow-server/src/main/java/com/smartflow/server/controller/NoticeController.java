@@ -35,6 +35,33 @@ public class NoticeController {
         return Result.ok(Map.of("count", noticeService.unreadCount(u.uid())));
     }
 
+    @PostMapping
+    public Result<com.smartflow.pojo.entity.Notice> publish(HttpServletRequest request,
+                                                            @RequestBody java.util.Map<String, Object> body) {
+        LoginUser u = LoginUser.require(request);
+        com.smartflow.server.service.PermissionService.get().require(u, "notice:publish");
+        String title = body.get("title") == null ? null : String.valueOf(body.get("title"));
+        String content = body.get("body") == null ? null : String.valueOf(body.get("body"));
+        boolean pinned = Boolean.TRUE.equals(body.get("pinned"));
+        return Result.ok(noticeService.publish(u.uid(), title, content, pinned));
+    }
+
+    @PostMapping("/{id}/read")
+    public Result<Void> readOne(HttpServletRequest request, @PathVariable Long id) {
+        LoginUser u = LoginUser.require(request);
+        noticeService.readOne(u.uid(), id);
+        return Result.ok(null);
+    }
+
+    @PostMapping("/{id}/pin")
+    public Result<Void> pin(HttpServletRequest request, @PathVariable Long id,
+                            @RequestBody java.util.Map<String, Boolean> body) {
+        LoginUser u = LoginUser.require(request);
+        com.smartflow.server.service.PermissionService.get().require(u, "notice:publish");
+        noticeService.pin(id, Boolean.TRUE.equals(body.get("pinned")));
+        return Result.ok(null);
+    }
+
     @PostMapping("/read-all")
     public Result<Void> readAll(HttpServletRequest request) {
         LoginUser u = LoginUser.require(request);

@@ -44,6 +44,10 @@ api.interceptors.response.use(
     // 登录/注册是"用户名密码错"的 401；refresh 自身 401 = 已过期或复用被吊销
     const isLoginOrRegister = url.includes('/auth/login') || url.includes('/auth/register')
     const isRefreshCall = url.includes('/auth/refresh')
+    // 探测类请求（如 CSAT 已评查询）标 silent401：401 直接拒绝，不刷 token、不强退登录页
+    if (err.response?.status === 401 && original.silent401) {
+      return Promise.reject(err)
+    }
 
     if (err.response?.status === 401 && !isLoginOrRegister && !isRefreshCall && !original._retry) {
       original._retry = true // 重放只允许一次，防刷新成功后仍 401 的死循环

@@ -6,7 +6,7 @@
 <script setup>
 import { computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { LayoutDashboard, Users, BookOpen, ScrollText, FlaskConical, Shield, Target, Settings } from 'lucide-vue-next'
+import { LayoutDashboard, Users, BookOpen, ScrollText, FlaskConical, Shield, Target, Settings, Activity } from 'lucide-vue-next'
 import AppTabs from '../ui/AppTabs.vue'
 
 const route = useRoute()
@@ -17,6 +17,7 @@ const navItems = [
   { to: '/admin/users', icon: Users, label: '用户' },
   { to: '/admin/kb', icon: BookOpen, label: '知识库' },
   { to: '/admin/audit', icon: ScrollText, label: '审计日志' },
+  { to: '/admin/traces', icon: Activity, label: '链路监控' },
   { to: '/admin/abtest', icon: FlaskConical, label: 'A/B 测试' },
   { to: '/admin/eval', icon: Target, label: 'RAG 评测' },
   { to: '/admin/config', icon: Settings, label: '配置中心' },

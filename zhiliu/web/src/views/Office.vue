@@ -7,6 +7,12 @@ import { ref, computed, onMounted, watch } from "vue"
 import { useRouter } from "vue-router"
 import { javaApi, javaLogin, javaLogout, javaUser, javaLoggedIn } from "../api/java"
 import { toast } from "../composables/useToast"
+import CatalogTab from "../components/office/CatalogTab.vue"
+import VisitorTab from "../components/office/VisitorTab.vue"
+import OncallTab from "../components/office/OncallTab.vue"
+import ChangeTab from "../components/office/ChangeTab.vue"
+import ProblemTab from "../components/office/ProblemTab.vue"
+import CountTab from "../components/office/CountTab.vue"
 
 const router = useRouter()
 const loggedIn = ref(javaLoggedIn())
@@ -18,11 +24,14 @@ const tab = ref("leaves")
 const view = ref("employee") // employee | manager | admin
 const VIEW_TABS = {
   employee: [
+    { id: "catalog", label: "服务目录" },
     { id: "leaves", label: "请假" },
     { id: "expenses", label: "报销" },
     { id: "tickets", label: "工单" },
     { id: "rooms", label: "会议室" },
     { id: "assets", label: "资产" },
+    { id: "visitors", label: "访客" },
+    { id: "oncall", label: "值班" },
     { id: "purchases", label: "采购" },
     { id: "notices", label: "通知" },
   ],
@@ -35,11 +44,15 @@ const VIEW_TABS = {
   ],
   admin: [
     { id: "tickets", label: "工单全量" },
+    { id: "changes", label: "变更" },
+    { id: "problems", label: "问题" },
+    { id: "counts", label: "盘点" },
     { id: "expenses", label: "报销全量" },
     { id: "leaves", label: "请假全量" },
     { id: "approvals", label: "审批" },
     { id: "rooms", label: "会议室" },
     { id: "assets", label: "资产" },
+    { id: "oncall", label: "值班排班" },
     { id: "purchases", label: "采购" },
     { id: "offboard", label: "离职" },
     { id: "notices", label: "通知" },
@@ -81,6 +94,18 @@ const poForm = ref({ title: "", category: "office", qty: 1, budget: null, reason
 const importMsg = ref("")
 const noticeUnread = ref(false)
 const noticeType = ref("")
+const showPublish = ref(false)
+const pubForm = ref({ title: "", body: "", pinned: false })
+const publishNotice = async () => {
+  if (!pubForm.value.title) { toast.error("公告标题必填"); return }
+  try {
+    await javaApi.post("/notices", pubForm.value)
+    toast.success("公告已发布")
+    showPublish.value = false
+    pubForm.value = { title: "", body: "", pinned: false }
+    loadTab()
+  } catch (e) { toast.error(e.response?.data?.msg || "发布失败") }
+}
 const dayBookings = ref([])
 const roomConflict = ref("")
 
@@ -382,8 +407,23 @@ const aiAssist = async (t) => {
   const d = await aiPost("/assist", { title: t.title, body: t.description || "" })
   if (d && !d.degraded) {
     toast.success("坐席副驾草稿已生成（不自动发送）")
-    alert(d.reply_draft)
+    assistantDraft.value = d.reply_draft || ""  // 内联展示，替代旧 alert()
   } else toast.error("AI 降级：请人工回复")
+}
+
+// ── AI 知识快答（A3 answer 点位）+ 坐席副驾草稿展示 ──
+const quickQ = ref("")
+const quickA = ref(null)
+const quickLoading = ref(false)
+const assistantDraft = ref("")
+const aiQuickAnswer = async () => {
+  const q = quickQ.value.trim()
+  if (!q || quickLoading.value) return
+  quickLoading.value = true
+  quickA.value = null
+  const d = await aiPost("/answer", { question: q })
+  quickLoading.value = false
+  quickA.value = d || { degraded: true }
 }
 
 // ── 采购 ──
@@ -489,6 +529,41 @@ const forceOff = async (c) => {
       <nav class="flex flex-wrap gap-2 mb-5">
         <button v-for="t in tabs" :key="t.id" class="px-4 py-2 rounded-full text-sm border transition" :class="tab === t.id ? 'bg-brand text-white border-brand' : 'border-line hover:bg-body'" @click="tab = t.id">{{ t.label }}</button>
       </nav>
+
+      <!-- AI 知识快答（A3 点位）：全 tab 常驻，问制度/流程/IT 问题 -->
+      <div class="mb-5 p-3 rounded-2xl border border-line bg-surface/60">
+        <div class="flex gap-2">
+          <input
+            v-model="quickQ"
+            placeholder="AI 知识快答：年假怎么休？VPN 连不上怎么办？报销要发票吗…"
+            class="flex-1 px-3 py-2 rounded-lg border border-line bg-transparent text-sm"
+            @keyup.enter="aiQuickAnswer"
+          />
+          <button
+            class="px-4 py-2 rounded-lg border border-line text-sm disabled:opacity-50"
+            :disabled="quickLoading || !quickQ.trim()"
+            @click="aiQuickAnswer"
+          >{{ quickLoading ? "思考中…" : "快答" }}</button>
+        </div>
+        <div v-if="quickA" class="mt-2 text-sm">
+          <p v-if="quickA.degraded" class="text-ink-3">AI 已降级，可直接在对应页签操作或创建工单。</p>
+          <template v-else>
+            <p class="whitespace-pre-wrap">{{ quickA.answer }}</p>
+            <div class="mt-1 flex items-center gap-3 text-xs text-ink-3">
+              <span v-if="quickA.citations && quickA.citations.length">来源：{{ quickA.citations.join("、") }}</span>
+              <button v-if="quickA.suggest_ticket" class="px-2 py-0.5 rounded border border-line hover:text-ink" @click="tab = 'tickets'">转人工建单 →</button>
+            </div>
+          </template>
+        </div>
+        <!-- 坐席副驾草稿（A4 assist，替代旧 alert） -->
+        <div v-if="assistantDraft" class="mt-3 p-3 rounded-xl bg-brand-soft/40 border border-brand/20 text-sm">
+          <div class="flex items-center justify-between mb-1">
+            <span class="text-xs font-medium text-brand">坐席副驾草稿（不自动发送）</span>
+            <button class="text-xs text-ink-3 hover:text-ink" @click="assistantDraft = ''">关闭</button>
+          </div>
+          <p class="whitespace-pre-wrap">{{ assistantDraft }}</p>
+        </div>
+      </div>
       <section v-if="tab === 'leaves'" class="grid md:grid-cols-2 gap-6">
         <div class="p-5 rounded-2xl border border-line space-y-3">
           <h3 class="font-medium">发起请假</h3>
@@ -591,7 +666,10 @@ const forceOff = async (c) => {
           <div v-for="t in tickets" :key="t.id" class="py-3 border-b border-line text-sm">
             <div class="font-medium">{{ t.ticketNo }} {{ t.title }}</div>
             <div class="opacity-70 mt-0.5">{{ zh(TKT_CAT, t.category) }} · {{ zh(TKT_PRI, t.priority) }} · SLA {{ dt(t.slaDeadline) }}</div>
-            <div class="mt-1"><span class="px-2 py-0.5 rounded text-xs bg-gray-100">{{ zh(TKT_STATUS, t.status) }}</span></div>
+            <div class="mt-1 flex items-center gap-2">
+              <span class="px-2 py-0.5 rounded text-xs bg-gray-100">{{ zh(TKT_STATUS, t.status) }}</span>
+              <button class="text-xs text-brand hover:underline" @click="$router.push('/tickets/' + t.id)">详情 →</button>
+            </div>
             <div class="mt-2 flex gap-1 flex-wrap">
               <button v-if="t.status === 'triage'" class="text-xs px-3 py-1 rounded border border-line" @click="transition(t.id, 'assigned')">接单</button>
               <button v-if="t.status === 'assigned'" class="text-xs px-3 py-1 rounded border border-line" @click="transition(t.id, 'in_progress')">开始处理</button>
@@ -775,13 +853,45 @@ const forceOff = async (c) => {
               <option value="system">系统</option>
             </select>
             <button class="px-2 py-1 rounded border border-line" @click="readAll">全部已读</button>
+            <button v-if="isManagerUser" class="px-2 py-1 rounded border border-brand text-brand"
+              @click="showPublish = !showPublish">{{ showPublish ? '收起' : '发布公告' }}</button>
           </div>
+        </div>
+        <!-- 公告发布（perm: notice:publish，后端校验 admin/manager） -->
+        <div v-if="showPublish" class="mb-4 p-3 rounded-xl border border-brand/30 bg-brand-soft/30 space-y-2">
+          <input v-model="pubForm.title" placeholder="公告标题 *"
+            class="w-full px-3 py-2 rounded-lg border border-line bg-transparent text-sm" />
+          <textarea v-model="pubForm.body" placeholder="公告内容" rows="2"
+            class="w-full px-3 py-2 rounded-lg border border-line bg-transparent text-sm"></textarea>
+          <label class="flex items-center gap-2 text-xs">
+            <input v-model="pubForm.pinned" type="checkbox" /> 置顶（列表最前）
+          </label>
+          <button class="px-4 py-1.5 rounded-lg bg-brand text-white text-sm" @click="publishNotice">发布公告</button>
         </div>
         <div v-if="!notices.length" class="text-sm opacity-50">暂无通知</div>
         <div v-for="n in notices" :key="n.id" class="py-3 border-b border-line text-sm" :class="{ 'opacity-50': n.readFlag }">
           <div class="font-medium">[{{ n.type }}] {{ n.title }}</div>
           <div class="opacity-70 mt-0.5">{{ n.body }} · {{ dt(n.createdAt) }}</div>
         </div>
+      </section>
+
+      <section v-else-if="tab === 'catalog'">
+        <CatalogTab @go="(t) => tab = t" />
+      </section>
+      <section v-else-if="tab === 'visitors'">
+        <VisitorTab />
+      </section>
+      <section v-else-if="tab === 'oncall'">
+        <OncallTab :is-admin="isAdminUser" />
+      </section>
+      <section v-else-if="tab === 'changes'">
+        <ChangeTab />
+      </section>
+      <section v-else-if="tab === 'problems'">
+        <ProblemTab />
+      </section>
+      <section v-else-if="tab === 'counts'">
+        <CountTab />
       </section>
     </div>
   </div>

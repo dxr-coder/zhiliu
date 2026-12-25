@@ -1,6 +1,5 @@
 package com.smartflow.server.service;
 
-import static com.smartflow.server.service.NumberGen.genNo;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.smartflow.common.BusinessException;
@@ -11,9 +10,11 @@ import com.smartflow.server.mapper.MeetingRoomMapper;
 import com.smartflow.server.mapper.RoomBookingMapper;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.LocalDateTime;
 import java.util.List;
+import com.smartflow.server.infra.RedisSupport;
 
 @Service
 public class RoomService {
@@ -22,11 +23,21 @@ public class RoomService {
     private final RoomBookingMapper bookingMapper;
     private final NoticeService noticeService;
     private final AuditService auditService;
+    private final NumberGen numberGen;
+    private final RedisSupport redisSupport;
+    private final TransactionTemplate txTemplate;
+
 
     public RoomService(MeetingRoomMapper roomMapper,
                        RoomBookingMapper bookingMapper,
                        NoticeService noticeService,
-                       AuditService auditService) {
+                       AuditService auditService,
+                       NumberGen numberGen,
+                       RedisSupport redisSupport,
+                       TransactionTemplate txTemplate) {
+        this.numberGen = numberGen;
+        this.redisSupport = redisSupport;
+        this.txTemplate = txTemplate;
         this.roomMapper = roomMapper;
         this.bookingMapper = bookingMapper;
         this.noticeService = noticeService;
@@ -39,7 +50,6 @@ public class RoomService {
                 .orderByAsc(MeetingRoom::getCode));
     }
 
-    @Transactional
     public RoomBooking book(LoginUser user, RoomBooking body) {
         if (body.getRoomId() == null || body.getStartAt() == null || body.getEndAt() == null) {
             throw new BusinessException("roomId/起止时间必填");
@@ -54,7 +64,23 @@ public class RoomService {
         if (room == null || !"active".equals(room.getStatus())) {
             throw new BusinessException(404, "会议室不存在或停用");
         }
-        // 冲突：同 room 时间重叠 [start, end)
+
+        // Redis 分布式锁：锁包住整个事务（检查+插入+commit），unlock 在 commit 后——
+        // 原 @Transactional + finally unlock 是 unlock 先于 commit，并发可双订（LeaveService H2 同型）
+        String lockKey = "lock:room:" + body.getRoomId();
+        String token = redisSupport.tryLock(lockKey, 30000);
+        if (token == null) {
+            throw new BusinessException(409, "操作过于频繁，请稍后重试");
+        }
+        try {
+            // execute 返回时事务已 commit，再 unlock——后到者读到的必然是已含新预订的状态
+            return txTemplate.execute(status -> doBook(user, body));
+        } finally {
+            redisSupport.unlock(lockKey, token);
+        }
+    }
+
+    private RoomBooking doBook(LoginUser user, RoomBooking body) {
         Long overlap = bookingMapper.selectCount(new LambdaQueryWrapper<RoomBooking>()
                 .eq(RoomBooking::getRoomId, body.getRoomId())
                 .in(RoomBooking::getStatus, "booked", "checked_in")
@@ -66,7 +92,7 @@ public class RoomService {
 
         body.setOrganizerId(user.uid());
         body.setStatus("booked");
-        body.setBookingNo(genNo("M"));
+        body.setBookingNo(numberGen.genNo("M"));
         // 开场 15 分钟内签到
         body.setCheckInDeadline(body.getStartAt().plusMinutes(15));
         body.setLateCancelFlag(false);

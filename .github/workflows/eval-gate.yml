@@ -1,0 +1,83 @@
+# 评测门禁：检索层 smoke（recall5/hit1 阈值断言），手动触发（token/资源预算约定）
+# 依赖：MySQL 服务容器 + fixture（语料/用例快照）+ 本地 bge 模型缓存；不调 LLM（纯检索）
+# 语料或测试集重做后：重新跑 export_eval_fixture.py 并提交 data/eval_fixture.json
+name: Eval Gate (manual)
+
+on:
+  workflow_dispatch:
+    inputs:
+      limit:
+        description: smoke 用例数（前 N 条）
+        default: "20"
+      min_recall5:
+        description: Recall@5 下限（低于即失败）
+        default: "0.9"
+      min_hit1:
+        description: Hit@1 下限（低于即失败）
+        default: "0.7"
+
+jobs:
+  retrieval-smoke:
+    runs-on: ubuntu-latest
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: "123456"
+          MYSQL_DATABASE: mianshi
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h127.0.0.1 -uroot -p123456"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=12
+          --character-set-server=utf8mb4
+          --collation-server=utf8mb4_unicode_ci
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Cache HuggingFace 模型（bge-m3 + reranker）
+        uses: actions/cache@v4
+        with:
+          path: ~/huggingface_cache
+          key: hf-bge-m3-reranker-base-v2
+
+      - name: 安装依赖（torch CPU + 主依赖）
+        run: |
+          python -m pip install -U pip
+          pip install torch --index-url https://download.pytorch.org/whl/cpu -q
+          pip install -r zhiliu/backend/requirements.txt -q
+
+      - name: 重建评测环境（fixture → MySQL + Milvus）
+        working-directory: zhiliu/backend
+        env:
+          DB_HOST: 127.0.0.1
+          DB_USER: root
+          MYSQL_PASSWORD: "123456"
+          DB_NAME: mianshi
+          JWT_SECRET: eval-gate-ci-secret
+          HF_HOME: ~/huggingface_cache
+          HF_HUB_OFFLINE: "0"
+          MILVUS_URI: ${{ github.workspace }}/zhiliu/backend/var/milvus/zhiliu_rag.db
+        run: python scripts/eval_ci_seed.py
+
+      - name: 检索层 smoke 门禁
+        working-directory: zhiliu/backend
+        env:
+          DB_HOST: 127.0.0.1
+          DB_USER: root
+          MYSQL_PASSWORD: "123456"
+          DB_NAME: mianshi
+          JWT_SECRET: eval-gate-ci-secret
+          HF_HOME: ~/huggingface_cache
+          MILVUS_URI: ${{ github.workspace }}/zhiliu/backend/var/milvus/zhiliu_rag.db
+        run: |
+          python scripts/eval_smoke.py \
+            --limit ${{ inputs.limit }} \
+            --min-recall5 ${{ inputs.min_recall5 }} \
+            --min-hit1 ${{ inputs.min_hit1 }}

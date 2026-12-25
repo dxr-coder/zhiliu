@@ -9,10 +9,11 @@ import requests
 logger = logging.getLogger(__name__)
 
 JAVA_BASE = os.getenv("JAVA_API_BASE", "http://127.0.0.1:8081")
-# 演示环境业务账号统一密码；生产应换密钥/服务身份
+# 演示环境业务账号统一密码；生产必须用 env 换密钥
 DEFAULT_PASS = os.getenv("JAVA_USER_PASS", "123456")
-# 兜底服务账号
-SERVICE_USER = os.getenv("JAVA_SERVICE_USER", "zhangsan")
+# 兜底服务身份（s2s_seed.sql 建的独立账号）：单据挂 svc_ai 如实留痕，不冒充演示真人。
+# 生产：JAVA_SERVICE_USER / JAVA_SERVICE_PASS 环境变量注入。
+SERVICE_USER = os.getenv("JAVA_SERVICE_USER", "svc_ai")
 SERVICE_PASS = os.getenv("JAVA_SERVICE_PASS", DEFAULT_PASS)
 
 _tokens: dict[str, str] = {}
@@ -170,8 +171,12 @@ def bridge_rooms(request=None) -> dict:
     return _call_as_user(request, "GET", "/rooms")
 
 def bridge_leave_balance(request=None) -> dict:
-    """演示余额：与 Java LeaveService 一致的占位 10 天（ledger 未接真余额）。"""
+    """真实余额：GET /leaves/balance（sf_balance_ledger SUM）；Java 不可达时降级占位 10 天。"""
+    result = _call_as_user(request, "GET", "/leaves/balance")
+    if result.get("ok"):
+        return {"ok": True, "data": result.get("data") or {}}
+    logger.warning("[java-bridge] balance fallback: %s", result.get("error"))
     return {"ok": True, "data": {
-        "annual_leave": 10, "sick_leave": None, "comp_leave": 10,
-        "note": "Java 演示余额 10 天（B1 占位）",
+        "annual_leave": 10, "comp_leave": 10,
+        "note": "Java 不可达，降级占位 10 天",
     }}

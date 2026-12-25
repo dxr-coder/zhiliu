@@ -18,7 +18,7 @@ const routes = [
   },
   { path: '/office', component: () => import('../views/Office.vue'), meta: { title: '工作台' } },
   { path: '/tickets', redirect: '/office' },
-  { path: '/tickets/:id', redirect: '/office' },
+  { path: '/tickets/:id', component: () => import('../views/TicketDetail.vue'), meta: { title: '工单详情' } },
   { path: '/transfer', redirect: '/office' },
   { path: '/assets', redirect: '/office' },
   {
@@ -30,6 +30,7 @@ const routes = [
       { path: 'users', component: () => import('../views/admin/Users.vue'), meta: { title: '用户管理' } },
       { path: 'kb', component: () => import('../views/admin/KnowledgeBase.vue'), meta: { title: '知识库' } },
       { path: 'audit', component: () => import('../views/admin/AuditLogs.vue'), meta: { title: '审计日志' } },
+      { path: 'traces', component: () => import('../views/admin/Traces.vue'), meta: { title: '链路监控' } },
       { path: 'abtest', component: () => import('../views/admin/ABTest.vue'), meta: { title: 'A/B 测试' } },
       { path: 'eval', component: () => import('../views/admin/Eval.vue'), meta: { title: 'RAG 评测' } },
       { path: 'config', component: () => import('../views/admin/Config.vue'), meta: { title: '配置中心' } },
@@ -47,7 +48,7 @@ const router = createRouter({
 // 页签标题：最深一层 matched 的 meta.title 优先，兜底知流
 router.afterEach((to) => {
   const title = [...to.matched].reverse().find((r) => r.meta.title)?.meta.title
-  document.title = title ? `${title} · 知流` : '知流 · 企业智能服务台'
+  document.title = title ? `${title} · 知流` : '知流 · 内部智能服务台'
 })
 
 router.beforeEach(async (to) => {

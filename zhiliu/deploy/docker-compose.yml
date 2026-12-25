@@ -2,13 +2,13 @@
 #
 # 功能：一键启动 4 个服务（backend + frontend + mysql + redis）
 # 用法：docker compose up -d --build（后台） / docker compose down（停止）
-# 数据流：frontend(nginx:80) → backend(FastAPI:8000) → mysql + redis + ChromaDB(卷)
+# 数据流：frontend(nginx:80) → backend(FastAPI:8000) → mysql + redis + Milvus Lite(卷)
 #
 # v5 变更（相对旧版）：
 # - 新增 Redis 服务（应用硬依赖，旧版缺失）
 # - 新增 frontend 服务（nginx 静态 + API 反代）
 # - MySQL/Redis 加 healthcheck，backend 依赖 healthy 才启动
-# - ChromaDB 持久化到卷（旧版容器删了就丢）
+# - Milvus Lite 持久化到卷（容器删了不丢向量索引）
 # - 自定义网络（服务名互相可达）
 
 services:
@@ -25,14 +25,14 @@ services:
       # 容器内服务名互访，覆盖 .env 里的 localhost
       DB_HOST: mysql
       REDIS_HOST: redis
-      CHROMA_PERSIST_DIR: /app/chroma_db
+      MILVUS_URI: /app/var/milvus/zhiliu_rag.db
     depends_on:
       mysql:
         condition: service_healthy   # MySQL healthy 后才启动 backend
       redis:
         condition: service_healthy    # Redis healthy 后才启动 backend
     volumes:
-      - chroma_data:/app/var/chroma_db    # ChromaDB 持久化
+      - milvus_data:/app/var/milvus      # Milvus Lite 向量库持久化（换库后必须挂，否则容器重建丢索引）
       - uploads_data:/app/var/uploads     # 上传文件持久化
     restart: unless-stopped
     networks:
@@ -92,7 +92,7 @@ services:
 volumes:
   mysql_data:      # MySQL 数据
   redis_data:      # Redis AOF 文件
-  chroma_data:     # ChromaDB 向量库
+  milvus_data:     # Milvus Lite 向量库
   uploads_data:    # 上传的 PDF 等文件
 
 # ========== 自定义网络 ==========

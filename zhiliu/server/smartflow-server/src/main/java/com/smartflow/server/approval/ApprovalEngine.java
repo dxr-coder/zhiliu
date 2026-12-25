@@ -297,7 +297,7 @@ public class ApprovalEngine {
         return ids == null ? List.of() : ids;
     }
 
-    private boolean shouldSkip(String skipWhen, Map<String, Object> ctx) {
+    static boolean shouldSkip(String skipWhen, Map<String, Object> ctx) {
         if (ctx == null || skipWhen == null) {
             return false;
         }

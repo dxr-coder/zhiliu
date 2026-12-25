@@ -1,7 +1,7 @@
 """查询假期余额工具"""
 
 SCHEMA = {
-    "description": "查询用户的年假、病假、调休余额",
+    "description": "【查询·请假余额】用户问「假期/年假/病假余额/还剩几天」时调用。请假请用 create_leave_request。",
     "parameters": {"type": "object", "properties": {}, "required": []}
 }
 

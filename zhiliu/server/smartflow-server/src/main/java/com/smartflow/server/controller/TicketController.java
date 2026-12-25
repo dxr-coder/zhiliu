@@ -1,5 +1,6 @@
 package com.smartflow.server.controller;
 
+import com.smartflow.common.BusinessException;
 import com.smartflow.common.Result;
 import com.smartflow.pojo.entity.Ticket;
 import com.smartflow.pojo.entity.TicketEvent;
@@ -31,6 +32,12 @@ public class TicketController {
         return Result.ok(com.smartflow.common.PageResult.of(page.getTotal(), page.getRecords()));
     }
 
+    /** 详情（工单详情页） */
+    @GetMapping("/{id}")
+    public Result<?> detail(@org.springframework.web.bind.annotation.PathVariable Long id) {
+        return Result.ok(ticketService.getById(id));
+    }
+
     /** Excel 导出 */
     @GetMapping("/export")
     public org.springframework.http.ResponseEntity<byte[]> export(
@@ -54,14 +61,26 @@ public class TicketController {
         return Result.ok(ticketService.myList(LoginUser.require(request)));
     }
 
+    /** 按 ticketNo 查归属（供 Python 事件订阅做权限校验，返回 accessible） */
+    @GetMapping("/no/{ticketNo}")
+    public Result<?> getByNo(@PathVariable String ticketNo, HttpServletRequest request) {
+        return Result.ok(ticketService.getByNo(ticketNo, LoginUser.require(request)));
+    }
+
     /** POST /api/tickets/{id}/transition {toStatus, reason, assigneeId} */
     @PostMapping("/{id}/transition")
     public Result<Ticket> transition(HttpServletRequest request, @PathVariable Long id,
                                      @RequestBody Map<String, Object> body) {
         String to = String.valueOf(body.get("toStatus"));
         String reason = body.get("reason") == null ? null : String.valueOf(body.get("reason"));
-        Long assignee = body.get("assigneeId") == null ? null
-                : Long.parseLong(String.valueOf(body.get("assigneeId")));
+        Long assignee = null;
+        if (body.get("assigneeId") != null) {
+            try {
+                assignee = Long.parseLong(String.valueOf(body.get("assigneeId")));
+            } catch (NumberFormatException e) {
+                throw new BusinessException(400, "assigneeId 必须是数字");
+            }
+        }
         return Result.ok(ticketService.transition(LoginUser.require(request), id, to, reason, assignee));
     }
 

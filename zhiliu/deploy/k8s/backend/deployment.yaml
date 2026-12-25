@@ -1,15 +1,15 @@
 # ========== K8s: Backend Deployment（FastAPI） ==========
 #
 # 功能：部署 SmartFlow 后端（RAG + Agent + 评测 + 工单）
-# 数据流：frontend nginx → backend:8000 → mysql + redis + ChromaDB(PVC)
+# 数据流：frontend nginx → backend:8000 → mysql + redis + Milvus Lite(PVC)
 #
 # 设计决策：
 # 1. replicas: 1 —— 单副本，因为三处进程级状态：
 #    - eval 异步 job 表 _GEN_JOBS（内存 dict）
 #    - SLA 后台扫描线程（每 Pod 一个，多副本会重复扫描）
-#    - ChromaDB 本地目录（PVC 是 ReadWriteOnce，不能多 Pod 同时挂）
-#    要多副本需改：job 表→Redis/DB、SLA→分布式锁、Chroma→远程服务
-# 2. strategy: Recreate —— ChromaDB 本地文件，滚动更新时两个 Pod 同时写会坏
+#    - Milvus Lite 本地文件（PVC 是 ReadWriteOnce，不能多 Pod 同时挂）
+#    要多副本需改：job 表→Redis/DB、SLA→分布式锁、Milvus→远程服务
+# 2. strategy: Recreate —— Milvus Lite 本地文件，滚动更新时两个 Pod 同时写会坏
 # 3. liveness initialDelaySeconds: 60 —— 启动时加载 embedding + reranker 模型（~2GB），需要时间
 apiVersion: apps/v1
 kind: Deployment
@@ -62,8 +62,8 @@ spec:
                 configMapKeyRef:
                   name: zhiliu-config
                   key: redis-host
-            - name: CHROMA_PERSIST_DIR
-              value: /app/var/chroma_db
+            - name: MILVUS_URI
+              value: /app/var/milvus/zhiliu_rag.db
             - name: XIAOMI_BASE_URL
               valueFrom:
                 configMapKeyRef:
@@ -95,25 +95,25 @@ spec:
             periodSeconds: 10
             timeoutSeconds: 5
             failureThreshold: 3
-          # 卷挂载：ChromaDB 向量库 + 上传文件
+          # 卷挂载：Milvus Lite 向量库 + 上传文件
           volumeMounts:
-            - name: chroma-data
-              mountPath: /app/var/chroma_db
+            - name: milvus-data
+              mountPath: /app/var/milvus
             - name: uploads-data
               mountPath: /app/var/uploads
       volumes:
-        - name: chroma-data
+        - name: milvus-data
           persistentVolumeClaim:
-            claimName: chroma-data
+            claimName: milvus-data
         - name: uploads-data
           persistentVolumeClaim:
             claimName: uploads-data
 ---
-# PVC：ChromaDB 向量库持久卷
+# PVC：Milvus Lite 向量库持久卷
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
-  name: chroma-data
+  name: milvus-data
   namespace: zhiliu
 spec:
   accessModes: ["ReadWriteOnce"]

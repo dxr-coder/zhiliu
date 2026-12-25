@@ -17,6 +17,12 @@ from app.main import app  # noqa: E402
 client = TestClient(app)
 
 
+@pytest.fixture(autouse=True)
+def _isolate_redis(fake_redis):
+    """整模块换 fakeredis：限流若打真 Redis，连续重跑会在 1 分钟内烧光登录 IP 配额（429 串扰）"""
+    yield fake_redis
+
+
 # ========== 健康检查 ==========
 
 def test_health_check_no_auth():
@@ -69,14 +75,23 @@ class TestAuthFlow:
         assert resp.status_code == 400
 
     def test_login_invalid_credentials(self, fake_db, monkeypatch):
-        """用户名或密码错：login service 返回错误（不抛异常），路由返回 200 + 错误信息"""
+        """用户不存在：401（与密码错误同文案，防用户名枚举）"""
         # 假数据库：fetchone 返回 None 表示用户不存在
         fake_db(rows=[], module="app.services.auth.auth")
         resp = client.post("/auth/login", json={"username": "nonexist", "password": "123456"})
-        # login 函数对用户不存在的处理是返回 {"error": ...}，不是抛 HTTPException
-        assert resp.status_code == 200
-        data = resp.json()
-        assert "error" in data or "detail" in data
+        assert resp.status_code == 401
+        assert resp.json()["detail"] == "用户名或密码错误"
+
+    def test_login_wrong_password(self, fake_db, monkeypatch):
+        """密码错误：401，bcrypt 校验失败不发 token"""
+        from app.services.auth.auth import hash_password
+        fake_db(rows=[{"id": 1, "username": "dxr",
+                       "password_hash": hash_password("right-pass"),
+                       "token_version": 0, "role_name": "admin"}],
+                module="app.services.auth.auth")
+        resp = client.post("/auth/login", json={"username": "dxr", "password": "wrong-pass"})
+        assert resp.status_code == 401
+        assert resp.json()["detail"] == "用户名或密码错误"
 
     def test_me_no_token(self):
         """/auth/me 不带 token：返回 401"""
@@ -108,11 +123,15 @@ class TestRateLimit:
 class TestRequestValidation:
     """pydantic 模型校验"""
 
-    def test_ticket_create_invalid_payload(self):
-        """创建工单传非法 payload：422"""
+    def test_ticket_create_legacy_route_retired(self):
+        """POST /tickets：Python 侧工单路由已下线（业务唯一写入口在 Java），404 是正确契约"""
         resp = client.post("/tickets", json={"title": ""})
-        # 可能 401（没登录）或 422（校验失败），取决于路由顺序
-        assert resp.status_code in (401, 422)
+        assert resp.status_code == 404
+
+    def test_login_password_too_short(self):
+        """登录密码太短：pydantic 拦截 422（活路由上的请求校验）"""
+        resp = client.post("/auth/login", json={"username": "dxr", "password": "123"})
+        assert resp.status_code == 422
 
     def test_nonexistent_route(self):
         """访问不存在的路由：404"""

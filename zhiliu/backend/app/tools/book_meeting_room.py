@@ -1,7 +1,7 @@
 """预订会议室工具"""
 
 SCHEMA = {
-    "description": "帮用户预订会议室",
+    "description": "【操作·订会议室】用户说「订/预约/预订会议室」时必须调用此工具。禁止用于查询空闲情况。",
     "parameters": {
         "type": "object",
         "properties": {

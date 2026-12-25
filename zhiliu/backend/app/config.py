@@ -17,8 +17,13 @@ DB_PASSWORD = os.getenv("MYSQL_PASSWORD")
 DB_NAME = os.getenv("DB_NAME", "mianshi")
 
 # ========== JWT ==========
-# 安全：不允许默认值。没配环境变量时启动直接崩（fail-fast），防止用公开密钥签 token
+# 安全：不允许默认值。没配环境变量/过短时启动直接崩（fail-fast），防止用公开或弱密钥签 token
 JWT_SECRET = os.getenv("JWT_SECRET")
+if not JWT_SECRET or len(JWT_SECRET) < 32:
+    raise RuntimeError(
+        "JWT_SECRET 未配置或长度 <32：请在 backend/.env 设置（参考 .env.example），"
+        "生产环境用环境变量注入"
+    )
 
 
 JWT_ALGORITHM = "HS256"
@@ -30,8 +35,15 @@ XIAOMI_API_KEY = os.getenv("XIAOMI_API_KEY")
 XIAOMI_BASE_URL = os.getenv("XIAOMI_BASE_URL")
 
 # ========== Embedding ==========
-EMBEDDING_MODEL = os.getenv("EMBEDDING_MODEL", "BAAI/bge-small-zh-v1.5")
-CHROMA_PERSIST_DIR = os.getenv("CHROMA_PERSIST_DIR", "./var/chroma_db")
+# 满血口径对齐进销存：bge-m3 1024 维（升级后须 reindex_kb.py 重建向量库）
+EMBEDDING_MODEL = os.getenv("EMBEDDING_MODEL", "BAAI/bge-m3")
+# Milvus Lite 本地文件（可切 MILVUS_URI=http://host:19530 上 standalone）
+import pathlib as _p
+MILVUS_URI = os.getenv("MILVUS_URI") or str(
+    _p.Path(__file__).resolve().parent.parent / "var" / "milvus" / "zhiliu_rag.db")
+
+# 查询扩展：主 RAG 循环 LLM 改写 2 个同义问法多路召回（0=关）
+QUERY_EXPAND = os.getenv("QUERY_EXPAND", "1") not in ("0", "false", "False")
 
 REDIS_HOST = os.getenv("REDIS_HOST", "localhost")
 REDIS_PORT = int(os.getenv("REDIS_PORT", 6379))

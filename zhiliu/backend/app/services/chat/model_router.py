@@ -182,7 +182,8 @@ def call_llm_router(
 
     return fallback or "抱歉，系统暂时繁忙，请稍后再试。"
 
-def chat_stream_router(messages: list, task_type: str = "answer"):
+def chat_stream_router(messages: list, task_type: str = "answer",
+                       max_tokens: int = None):
     """
     流式分档调用。开始输出前失败 → 自动切下一档；
     已吐出部分内容后失败 → 直接停（切档重播会导致内容重复）。
@@ -197,6 +198,7 @@ def chat_stream_router(messages: list, task_type: str = "answer"):
                 model=MODELS[tier]["model"],
                 messages=messages,
                 stream=True,
+                max_tokens=max_tokens,
                 timeout=MODELS[tier]["timeout"],
             )
             for chunk in resp:
@@ -251,7 +253,7 @@ def call_llm_with_tools_router(
     raise RuntimeError(f"所有模型档位均不可用: {last_err}")
 
 def router_status() -> dict:
-    """各档位当前状态（调试 / 以后接管理后台监控用）"""
+    """各档位当前状态（供管理后台监控用）"""
     with _lock:
         return {
             tier: {

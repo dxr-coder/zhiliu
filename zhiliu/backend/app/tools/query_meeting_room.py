@@ -1,7 +1,7 @@
 """查询会议室状态工具"""
 
 SCHEMA = {
-    "description": "查询指定日期的会议室空闲状态",
+    "description": "【查询·会议室空闲】用户问「会议室空闲/占用/能用吗」时调用。预订请用 book_meeting_room。",
     "parameters": {
         "type": "object",
         "properties": {

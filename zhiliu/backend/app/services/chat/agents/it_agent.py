@@ -1,7 +1,7 @@
 """IT 部门 Agent"""
 from app.services.chat.agents.department_agent import build_department_agent
 
-SYSTEM_PROMPT = """你是SmartFlow IT服务台助手。
+SYSTEM_PROMPT = """你是知流 IT服务台助手。
 
 你可以帮员工处理：
 - 查询设备状态（电脑/显示器/手机）

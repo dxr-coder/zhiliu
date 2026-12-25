@@ -1,7 +1,7 @@
 """HR 部门 Agent"""
 from app.services.chat.agents.department_agent import build_department_agent
 
-SYSTEM_PROMPT = """你是SmartFlow HR服务台助手。
+SYSTEM_PROMPT = """你是知流 HR服务台助手。
 
 你可以帮员工处理：
 - 查询假期余额（年假/病假/调休）

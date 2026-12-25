@@ -7,10 +7,13 @@ from typing import TypedDict, Annotated
 from langgraph.graph import StateGraph, END
 
 from app.services.chat.agents.admin_agent import admin_agent
+from app.services.chat.agents.asset_agent import asset_agent
+from app.services.chat.agents.change_agent import change_agent
 from app.services.chat.agents.finance_agent import finance_agent
 from app.services.chat.agents.hr_agent import hr_agent
 from app.services.chat.agents.it_agent import it_agent
 from app.services.chat.agents.router import route_intent
+from app.services.chat.agents.stats_agent import stats_agent
 from app.services.chat.agents.faq_agent import faq_agent, kb_gate
 from app.services.chat.agents.chat_agent import chat_agent
 from app.services.chat.agents.ticket_agent import ticket_agent
@@ -30,6 +33,7 @@ class AgentState(TypedDict):
     citations: list  # 引用来源
     kb_missed: bool  # 知识库先行是否没接住
     user_id: int  # 当前用户 ID（ticket_agent 建单时写入归属）
+    raw_message: str  # 改写前的用户原文（路由关键词必须看原文——改写会洗掉"统计/变更"这类意图词）
 
 
 def build_graph():
@@ -46,6 +50,9 @@ def build_graph():
     graph.add_node("hr", hr_agent)
     graph.add_node("finance", finance_agent)
     graph.add_node("admin", admin_agent)
+    graph.add_node("asset", asset_agent)
+    graph.add_node("stats", stats_agent)
+    graph.add_node("change", change_agent)
     graph.add_node("kb_gate", kb_gate)
 
     # 边：入口 → 情感分析 → 知识库先行
@@ -75,6 +82,9 @@ def build_graph():
             "faq": "faq",
             "chat": "chat",
             "ticket": "ticket",
+            "asset": "asset",
+            "stats": "stats",
+            "change": "change",
         },
     )
 
@@ -86,6 +96,9 @@ def build_graph():
     graph.add_edge("hr", END)
     graph.add_edge("finance", END)
     graph.add_edge("admin", END)
+    graph.add_edge("asset", END)
+    graph.add_edge("stats", END)
+    graph.add_edge("change", END)
 
     return graph.compile()
 
@@ -101,15 +114,18 @@ def get_graph():
     return _graph
 
 
-def invoke_agent(messages: list, user_message: str, user_id: int = 0) -> dict:
+def invoke_agent(messages: list, user_message: str, user_id: int = 0,
+                 raw_message: str = None) -> dict:
     """
     调用多 Agent 图。
+    raw_message: 改写前的用户原文（缺省与 user_message 相同——不改写的调用方直接传 user_message）
     返回: {"response": "AI回复", "agent_name": "faq", "sentiment": "neutral"}
     """
     graph = get_graph()
     result = graph.invoke({
         "messages": messages,
         "user_message": user_message,
+        "raw_message": raw_message or user_message,
         "intent": "",
         "sentiment": "",
         "response": "",

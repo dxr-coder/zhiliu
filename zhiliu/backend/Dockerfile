@@ -33,14 +33,14 @@ RUN useradd -m appuser
 # 从 builder 拷贝 Python 包（不含 pip/setuptools 本身，只拷 site-packages + bin 脚本）
 COPY --from=builder /install /usr/local
 
-# 拷贝应用代码（.dockerignore 排除 chroma_db/logs/.env 等）
+# 拷贝应用代码（.dockerignore 排除 var/logs/.env 等）
 COPY app/ ./app/
 COPY scripts/ ./scripts/
 COPY docs/knowledge/ ./docs/knowledge/
 
 # 预下载 Embedding 模型（~400MB）+ Reranker 模型（~1.1GB）
 # 构建时下载，避免运行时冷启动等模型拉取
-RUN python -c "from sentence_transformers import SentenceTransformer; SentenceTransformer('BAAI/bge-small-zh-v1.5')"
+RUN python -c "from sentence_transformers import SentenceTransformer; SentenceTransformer('BAAI/bge-m3')"
 RUN python -c "from sentence_transformers import CrossEncoder; CrossEncoder('BAAI/bge-reranker-base')"
 
 # 切到非 root 用户

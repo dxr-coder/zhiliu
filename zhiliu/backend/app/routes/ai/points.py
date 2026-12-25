@@ -24,22 +24,22 @@ class SwitchReq(BaseModel):
     enabled: bool
 
 @router.post("/triage")
-def api_triage(req: TriageReq):
+def api_triage(req: TriageReq, user=Depends(get_current_user)):
     """A1：category/priority/conf；conf 低 -> human_queue=true。"""
     return ai_points.triage(req.text)
 
 @router.post("/draft")
-def api_draft(req: DraftReq):
+def api_draft(req: DraftReq, user=Depends(get_current_user)):
     """A2：字段建议；missing 空字段人工补；调用方确认才提交。"""
     return ai_points.draft(req.biz_type, req.utterance)
 
 @router.post("/assist")
-def api_assist(req: AssistReq):
+def api_assist(req: AssistReq, user=Depends(get_current_user)):
     """A4：回复草稿 + 建议动作；auto_send 恒 false。"""
     return ai_points.assist(req.title, req.body)
 
 @router.get("/switch")
-def get_switch():
+def get_switch(user=Depends(get_current_user)):
     return {"enabled": ai_points.is_enabled()}
 
 @router.post("/switch")
@@ -51,7 +51,7 @@ def set_switch(req: SwitchReq, user=Depends(get_current_user)):
     return {"enabled": ai_points.is_enabled()}
 
 @router.post("/answer")
-def answer(body: dict):
+def answer(body: dict, user=Depends(get_current_user)):
     """A3 RAG 问答（带 citations）；无引用 source=none，可建议建单。"""
     from app.services.ai.points import answer_rag
     q = (body or {}).get("question") or (body or {}).get("text") or ""

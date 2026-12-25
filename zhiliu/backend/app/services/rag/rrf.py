@@ -1,7 +1,7 @@
 """RRF 融合排序（纯函数）"""
 import hashlib
 
-RRF_K = 60  # RRF 常数，标准值（Cormack 2009 论文经验值）
+RRF_K = 100  # RRF 常数（进销存/桌面参考项目同口径；Cormack 2009 经验值）
 
 def _hit_key(hit: dict) -> str:
     """生成 hit 的唯一键：优先用 metadata 的 doc_id+chunk_index，没有则用 content hash 兜底"""

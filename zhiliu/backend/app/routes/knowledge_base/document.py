@@ -1,6 +1,7 @@
 """知识库管理路由"""
 from fastapi import APIRouter, Depends, Form
 from fastapi import UploadFile, File
+from starlette.concurrency import run_in_threadpool
 
 from app.database import get_db
 from app.deps import require_role
@@ -24,8 +25,9 @@ async def upload_document_route(
     department: str = Form(None),   # 前端表单多传一个部门字段
     user=Depends(require_role('admin'))
 ):
-    """上传文档，service 里会自动切片入库"""
-    return upload_document(file, department=department)
+    """上传文档，service 里会自动切片入库。
+    同步重活（读文件/解析/切块/向量化/Milvus 写）丢线程池，避免阻塞 SSE 与其它请求。"""
+    return await run_in_threadpool(upload_document, file, department=department)
 
 @router.get("/{doc_id}/chunks")
 def get_chunks_route(doc_id: int, user=Depends(require_role('admin'))):

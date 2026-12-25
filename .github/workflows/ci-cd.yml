@@ -8,7 +8,7 @@
 # - lint 和 build 分两个 job 并行跑（省时间）
 # - Docker 构建只在 main 分支跑（PR 只验证代码质量，不浪费构建资源）
 # - 镜像 tag：git short sha + latest（sha 用于回滚，latest 用于部署）
-# - pytest 紧跟 ruff：纯单测（fakeredis/FakeDB 替身），不装 torch/chromadb，秒级跑完
+# - pytest 紧跟 ruff：纯单测（fakeredis/FakeDB 替身），不装 torch 等重依赖，秒级跑完
 
 name: CI/CD
 
@@ -46,7 +46,7 @@ jobs:
           cd zhiliu/backend
           ruff check app/ --select E,F --line-length 120 --ignore E501,E402,F541,F401,F841
 
-      - name: 安装测试依赖（最小集，不装 torch/chromadb）
+      - name: 安装测试依赖（最小集，不装 torch 等重依赖）
         run: |
           cd zhiliu/backend
           pip install -r requirements-dev.txt

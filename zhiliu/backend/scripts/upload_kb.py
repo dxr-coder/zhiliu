@@ -2,12 +2,13 @@
 批量上传知识库文档
 
 功能：把 docs/knowledge/ 下的新文档批量上传到已运行的后端(8000)，触发真实切片+向量化入库。
-数据流：读取每篇文档 → multipart POST /documents（带 department）→ 后端 parse→chunk→embed→存 MySQL+Chroma。
+数据流：读取每篇文档 → multipart POST /documents（带 department）→ 后端 parse→chunk→embed→存 MySQL+Milvus。
 
 用法：
   1. 确保后端已在 8000 运行（uvicorn）
   2. "D:/DevCache/conda/envs/mianshi/python.exe" -X utf8 scripts/upload_kb.py
-说明：只上传新文档，跳过已入库的 4 篇（HR/IT/行政/财务）。同名文档重传会自动升版本。
+说明：只上传库里没有的新文档（按文件名比对跳过）；同名重传会自动升版本。
+支持格式：md/pdf/docx/xlsx/pptx/csv/txt。
 """
 import os
 import sys
@@ -52,6 +53,35 @@ DEPT = {
     "固定资产折旧与盘点制度.md": "finance",
     "费用报销系统操作手册.md": "finance",
     "财务报销常见问题FAQ.md": "finance",
+    # 多格式新增（2026-12-15 语料重做：pdf/docx/xlsx/pptx 28 篇）
+    "信息安全事件应急预案.pdf": "it",
+    "数据中心机房准入管理规定.pdf": "it",
+    "网络安全等级保护实施细则.pdf": "it",
+    "IT故障升级与应急响应流程.pdf": "it",
+    "办公区门禁与访客证管理规定.pdf": "admin",
+    "机密信息分级管理办法.pdf": "it",
+    "印章与合同用印管理规定.pdf": "admin",
+    "年度调薪方案宣贯要点.pdf": "hr",
+    "远程办公管理办法.docx": "all",
+    "IT服务台值班交接模板.docx": "it",
+    "供应商服务级别协议SLA模板.docx": "it",
+    "信息安全承诺书模板.docx": "it",
+    "新员工入职IT开通清单.docx": "hr",
+    "变更管理实施规范.docx": "it",
+    "问题管理与根因分析规范.docx": "it",
+    "IT预算编制模板2026.xlsx": "finance",
+    "资产盘点差异汇总表.xlsx": "admin",
+    "差旅报销标准速查表.xlsx": "finance",
+    "SLA达成率统计报表.xlsx": "it",
+    "部门培训学时统计表.xlsx": "hr",
+    "软件License台账.xlsx": "it",
+    "会议室使用率月报.xlsx": "admin",
+    "新员工IT安全培训.pptx": "it",
+    "ITSM流程宣贯.pptx": "it",
+    "数据备份与恢复演练.pptx": "it",
+    "费用报销系统操作培训.pptx": "finance",
+    "办公网络使用规范培训.pptx": "it",
+    "2026 IT战略规划汇报.pptx": "all",
     # 综合线
     "员工行为准则.md": "all",
     "组织架构与部门职责.md": "all",
@@ -73,6 +103,17 @@ def login():
     return data["access_token"]
 
 
+_MIME = {".md": "text/markdown", ".pdf": "application/pdf",
+         ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+         ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+         ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+         ".csv": "text/csv", ".txt": "text/plain"}
+
+
+def _mime(ext: str) -> str:
+    return _MIME.get(ext.lower(), "application/octet-stream")
+
+
 def upload_one(token, path, department):
     """单篇 multipart 上传，返回 (ok, msg)"""
     boundary = "----kbupload7f3a9c"
@@ -83,7 +124,7 @@ def upload_one(token, path, department):
         f"{department}\r\n"
         f"--{boundary}\r\n"
         f'Content-Disposition: form-data; name="file"; filename="{filename}"\r\n'
-        f"Content-Type: text/markdown\r\n\r\n"
+        f"Content-Type: {_mime(path.suffix)}\r\n\r\n"
     ).encode("utf-8") + path.read_bytes() + f"\r\n--{boundary}--\r\n".encode("utf-8")
 
     req = urllib.request.Request(
@@ -115,10 +156,16 @@ def main():
     token = login()
     print("登录成功\n")
 
+    # 库内已有文件名跳过（同名重传会升版本——md 骨架不动，只上传新格式）
+    req = urllib.request.Request(f"{API}/documents", headers={"Authorization": f"Bearer {token}"})
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        existing = {d["filename"] for d in json.loads(resp.read().decode("utf-8"))}
+    exts = (".md", ".pdf", ".docx", ".xlsx", ".pptx", ".csv", ".txt")
     files = sorted(
-        f for f in DOCS_DIR.glob("*.md") if f.name not in ALREADY
+        f for f in DOCS_DIR.iterdir()
+        if f.suffix.lower() in exts and f.name not in existing and f.name not in ALREADY
     )
-    print(f"待上传 {len(files)} 篇（已跳过库内 4 篇）\n")
+    print(f"待上传 {len(files)} 篇（库内已有 {len(existing)} 篇跳过）\n")
 
     ok = fail = 0
     for i, f in enumerate(files, 1):

@@ -7,6 +7,7 @@ import com.smartflow.server.mapper.UserMapper;
 import com.smartflow.server.service.SysConfigService;
 import com.smartflow.server.task.SlaScanJob;
 import jakarta.servlet.http.HttpServletRequest;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
 
@@ -16,14 +17,14 @@ import java.util.Map;
 @RequestMapping("/api/admin")
 public class AdminOpsController {
 
-    private final SlaScanJob slaScanJob;
+    private final ObjectProvider<SlaScanJob> slaScanJob;  // 可选：scan-enabled=false 时无此 bean
     private final com.smartflow.server.service.RoomService roomService;
     private final SysConfigService sysConfig;
     private final UserMapper userMapper;
     private final com.smartflow.server.service.ImportService importService;
     private final com.smartflow.server.service.ExportService exportService;
 
-    public AdminOpsController(SlaScanJob slaScanJob,
+    public AdminOpsController(ObjectProvider<SlaScanJob> slaScanJob,
                               com.smartflow.server.service.RoomService roomService,
                               SysConfigService sysConfig,
                               UserMapper userMapper,
@@ -40,10 +41,12 @@ public class AdminOpsController {
     @PostMapping("/sla-scan")
     public Result<Map<String, Integer>> triggerSlaScan(HttpServletRequest request) {
         LoginUser u = LoginUser.require(request);
-        if (!u.isAdmin()) {
-            throw new BusinessException(403, "仅 admin 可触发");
+        com.smartflow.server.service.PermissionService.get().require(u, "ops:trigger");
+        SlaScanJob job = slaScanJob.getIfAvailable();
+        if (job == null) {
+            throw new BusinessException(503, "SLA 扫描已禁用（smartflow.sla.scan-enabled=false）");
         }
-        int hit = slaScanJob.doScan();
+        int hit = job.doScan();
         return Result.ok(Map.of("hit", hit));
     }
 
@@ -51,9 +54,7 @@ public class AdminOpsController {
     @PostMapping("/room-release")
     public Result<Map<String, Integer>> roomRelease(HttpServletRequest request) {
         LoginUser u = LoginUser.require(request);
-        if (!u.isAdmin()) {
-            throw new BusinessException(403, "仅 admin 可触发");
-        }
+        com.smartflow.server.service.PermissionService.get().require(u, "ops:trigger");
         int n = roomService.releaseNoShow();
         return Result.ok(Map.of("released", n));
     }
@@ -77,8 +78,9 @@ public class AdminOpsController {
     public org.springframework.http.ResponseEntity<byte[]> exportUsers(HttpServletRequest request)
             throws java.io.IOException {
         LoginUser u = LoginUser.require(request);
-        if (!u.isAdmin() && !u.hasRole("hr")) {
-            throw new BusinessException(403, "仅 admin/hr 可导出用户");
+        if (!u.isAdmin() && !u.hasRole("hr")
+                && !com.smartflow.server.service.PermissionService.get().permsOf(u).contains("user:manage")) {
+            throw new BusinessException(403, "无权限导出用户");
         }
         var rows = userMapper.selectList(null);
         if (rows.size() > 500) {

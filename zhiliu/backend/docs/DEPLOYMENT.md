@@ -6,7 +6,7 @@
 用户浏览器 → Ingress (nginx) → frontend:80 (静态页面)
                              → backend:8000 (FastAPI API)
                                    ↓
-                             MySQL 8.0 + Redis 7 + ChromaDB(PVC)
+                             MySQL 8.0 + Redis 7 + Milvus Lite(PVC)
 ```
 
 ## 1. Docker Compose 本地部署
@@ -122,15 +122,15 @@ open http://localhost:8080
 
 | 决策 | 原因 |
 |------|------|
-| Backend `replicas: 1` | 内存 job 表 + SLA 线程 + Chroma 本地目录都是进程级状态 |
-| `strategy: Recreate` | ChromaDB 是本地文件，滚动更新时两个 Pod 同时写会坏 |
+| Backend `replicas: 1` | 内存 job 表 + SLA 线程 + Milvus Lite 本地文件都是进程级状态 |
+| `strategy: Recreate` | Milvus Lite 是本地文件，滚动更新时两个 Pod 同时写会坏 |
 | liveness `/health` delay=60s | 模型加载 ~2GB 需要时间，设短了会被误杀重启循环 |
 | readiness `/ready` delay=30s | 比 liveness 早就绪，先能接流量再探活 |
 | Ingress `proxy_buffering: off` | SSE 流式必须关缓冲，否则前端收不到逐字输出 |
 
 ### 多副本改造路径（生产演进）
 
-1. **ChromaDB → 远程服务**（Chroma Cloud / Qdrant / Milvus）——解除 PVC 单挂载限制
+1. **Milvus Lite → 远程 standalone**（改 MILVUS_URI=http://host:19530）——解除 PVC 单挂载限制
 2. **内存 job 表 → Redis Hash / MySQL 表**——多 worker 共享 job 状态
 3. **SLA 线程 → Redis 分布式锁**（SETNX + TTL）——只有一个 Pod 执行扫描
 
@@ -146,7 +146,7 @@ open http://localhost:8080
 | XIAOMI_API_KEY | LLM API Key | ****** |
 | XIAOMI_BASE_URL | LLM API 地址 | https://api.example.com/v1 |
 | REDIS_HOST | Redis 地址 | localhost / redis（compose 内） |
-| CHROMA_PERSIST_DIR | 向量库持久化目录 | /app/chroma_db |
+| MILVUS_URI | Milvus Lite 库文件路径（可切 http://host:19530） | /app/var/milvus/zhiliu_rag.db |
 | MOCK_LLM | Mock 模式开关 | 0=真实调用 1=Mock |
 
 **安全红线**：`.env` 不入库（`.gitignore` 排除），K8s 用 `kubectl create secret` 注入，生产可用 External Secrets Operator 或 Sealed Secrets。

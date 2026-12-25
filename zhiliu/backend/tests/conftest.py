@@ -100,11 +100,13 @@ def fake_db(monkeypatch):
 
 @pytest.fixture
 def fake_redis(monkeypatch):
-    """真 Redis 的内存替身：cache 和 rate_limiter 两个模块的连接同时替换"""
+    """真 Redis 的内存替身：cache / rate_limiter / 统一连接工厂（hotlist、事件总线、eval job 全走这）同时替换"""
     import fakeredis
     fr = fakeredis.FakeRedis(decode_responses=True)
     monkeypatch.setattr("app.services.shared.cache.r", fr)
     monkeypatch.setattr("app.services.shared.rate_limiter.r", fr)
+    import app.services.shared.redis_client as redis_client
+    monkeypatch.setattr(redis_client, "_conn", fr)
     return fr
 
 

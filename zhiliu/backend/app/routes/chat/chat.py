@@ -1,10 +1,14 @@
 """聊天路由"""
-import time
 import json
+import queue
+import threading
+import time
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import StreamingResponse, JSONResponse
 from app.deps import get_current_user
 from app.services.shared.cache import get_cached_answer, set_cached_answer, get_semantic_cached, set_semantic_cached
+from app.services.shared import hotlist
+from app.services.chat import stream_ctx
 from app.services.chat.graph import invoke_agent
 from app.services.chat.conversation import (
     get_conversation_messages, generate_title, update_conversation_title,
@@ -24,15 +28,6 @@ log = get_logger(__name__)
 router = APIRouter(prefix="/chat", tags=["聊天"])
 
 # ========== 私有辅助函数 ==========
-
-def _serve_cached(answer: str, agent_name: str) -> StreamingResponse:
-    """缓存命中：用和正常流一致的格式返回，前端不用区分"""
-
-    def gen():
-        yield json.dumps({"agent_name": agent_name}) + "\n"
-        yield answer
-
-    return StreamingResponse(gen(), media_type="text/event-stream")
 
 def _build_history(conversation_id: int | None, user_id: int) -> list[dict]:
     """拼历史消息；超过阈值自动压缩成摘要"""
@@ -64,8 +59,10 @@ def _pipeline(request: Request, user: dict, message: str,
     ab_variant_var.set(get_variant(user['user_id']))
 
     # 调用多 Agent 图（user_id 传入 state，ticket_agent 建单时需要）
+    # raw_message=改写前原文：路由/KB放行关键词必须看原文，改写会洗掉"统计/变更"这类意图词
     set_request(request)
-    result = invoke_agent(history_messages, rewritten, user_id=user['user_id'])
+    result = invoke_agent(history_messages, rewritten, user_id=user['user_id'],
+                          raw_message=message)
     response_text = mask_sensitive(result["response"])
     agent_name = result["agent_name"]
 
@@ -74,6 +71,7 @@ def _pipeline(request: Request, user: dict, message: str,
         "agent_name": agent_name,
         "sentiment": result.get("sentiment"),
         "intent": result.get("intent"),
+        "sent_citations": result.get("sent_citations") or [],
     }
 
     # 落库
@@ -96,6 +94,7 @@ def _pipeline(request: Request, user: dict, message: str,
     # 写缓存
     set_cached_answer(user['user_id'], message, response_text)
     set_semantic_cached(user['user_id'], message, response_text)
+    hotlist.hit(message)  # 首答也计热度（缓存命中分支另有计数）
 
     return {
         "response_text": response_text,
@@ -104,52 +103,112 @@ def _pipeline(request: Request, user: dict, message: str,
         "assistant_msg_id": assistant_msg_id,
     }
 
-def _fake_stream(response_text: str, agent_name: str, assistant_msg_id: int | None,
-                 result: dict) -> StreamingResponse:
-    """伪流式：第一行 JSON 元数据，后面逐字吐回复"""
+def _sse(obj: dict) -> str:
+    """JSONL 事件行（协议见 stream_ctx 模块头）"""
+    return json.dumps(obj, ensure_ascii=False) + "\n"
 
-    def gen():
-        yield json.dumps({
-            "agent_name": agent_name,
-            "message_id": assistant_msg_id,
-            "source": result.get("source"),
-            "citations": result.get("citations", []),
-        }) + "\n"
-        for char in response_text:
-            yield char
-            time.sleep(0.01)
 
-    return StreamingResponse(gen(), media_type="text/event-stream")
+def _flush_text_events(agent_name: str, text: str, source: str = "",
+                       message_id: int | None = None, status: str = "ok",
+                       citations: list = None):
+    """非流式路径（缓存/拦截/错误）按协议整段吐出：meta → 分片 token → done"""
+    yield _sse({"type": "meta", "agent_name": agent_name, "source": source,
+                "citations": citations or [], "message_id": None})
+    for i in range(0, len(text), 120):
+        yield _sse({"type": "token", "text": text[i:i + 120]})
+    yield _sse({"type": "done", "message_id": message_id, "status": status})
+
 
 # ========== 路由 ==========
 
 @router.get('/stream')
 def chat_stream_route(request: Request, message: str, conversation_id: int = None,
                       user=Depends(get_current_user)):
-    """聊天主入口：查缓存 → 拼历史 → 调 Agent → 流式返回"""
+    """聊天主入口（真流式 JSONL 协议）：
+    meta → token×N → (correction)? → done
+    缓存命中/敏感拦截走整段吐出；正常路径工作线程跑管线，answer_llm 逐 token 入队。
+    """
     if conversation_id and not is_conversation_owner(conversation_id, user['user_id']):
         return JSONResponse(status_code=404, content={"detail": "对话不存在"})
+
+    # ---- 快速路径：缓存命中（无生成，直接整段吐） ----
     try:
-        # 1. 查缓存（精确 → 语义）
         cached = get_cached_answer(user['user_id'], message)
+        agent = "cache"
+        if not cached:
+            cached = get_semantic_cached(user['user_id'], message)
+            agent = "semantic_cache"
         if cached:
-            return _serve_cached(cached, "cache")
-        semantic_answer = get_semantic_cached(user['user_id'], message)
-        if semantic_answer:
-            return _serve_cached(semantic_answer, "semantic_cache")
-
-        # 2. 拼历史
-        history_messages = _build_history(conversation_id, user['user_id'])
-
-        # 3. 核心管线（改写/拦截/Agent/落库/缓存）
-        out = _pipeline(request, user, message, history_messages, conversation_id)
-        if out.get("blocked"):
-            return _serve_cached(
-                "您的消息包含敏感内容，已拦截。如有问题请联系管理员。", "sensitive")
-
-        # 4. 伪流式输出
-        return _fake_stream(out["response_text"], out["agent_name"],
-                            out["assistant_msg_id"], out["result"])
+            hotlist.hit(message)
+            return StreamingResponse(
+                _flush_text_events(agent, cached, source="cache"),
+                media_type="text/event-stream",
+                headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
     except Exception as e:
-        log.error("聊天请求处理失败", extra={"err": str(e)[:200]})
-        return _serve_cached("抱歉，系统繁忙，请稍后再试。", "error")
+        log.error("缓存读取失败，走正常管线", extra={"err": str(e)[:200]})
+
+    # ---- 主路径：工作线程跑管线（流式 token 经队列回传） ----
+    q: queue.Queue = queue.Queue()
+
+    def worker():
+        try:
+            stream_ctx.set_stream(q, {})
+            history_messages = _build_history(conversation_id, user['user_id'])
+            out = _pipeline(request, user, message, history_messages, conversation_id)
+            q.put(("result", out))
+        except Exception as e:
+            log.error("聊天请求处理失败", extra={"err": str(e)[:200]})
+            q.put(("error", str(e)[:200]))
+        finally:
+            stream_ctx.clear_stream()
+            q.put(("end", None))
+
+    threading.Thread(target=worker, daemon=True).start()
+
+    def gen():
+        meta_sent = False
+        result = None
+        failed = False
+        while True:
+            kind, payload = q.get()
+            if kind == "meta":
+                meta_sent = True
+                yield _sse({"type": "meta", "message_id": None, **payload})
+            elif kind == "token":
+                yield _sse({"type": "token", "text": payload})
+            elif kind == "correction":
+                yield _sse({"type": "correction", "text": payload})
+            elif kind == "result":
+                result = payload
+                if result.get("blocked"):
+                    yield _sse({"type": "meta", "agent_name": "sensitive", "source": "",
+                                "citations": [], "message_id": None})
+                    yield _sse({"type": "token",
+                                "text": "您的消息包含敏感内容，已拦截。如有问题请联系管理员。"})
+                elif not meta_sent:
+                    # 未走流式生成的路径（function/ticket 工具链）：补 meta + 整段 token
+                    yield _sse({"type": "meta",
+                                "agent_name": result.get("agent_name") or "assistant",
+                                "source": (result.get("result") or {}).get("source", ""),
+                                "citations": (result.get("result") or {}).get("citations", []),
+                                "message_id": None})
+                    text = result.get("response_text") or ""
+                    for i in range(0, len(text), 120):
+                        yield _sse({"type": "token", "text": text[i:i + 120]})
+            elif kind == "error":
+                failed = True
+                if not meta_sent:
+                    yield _sse({"type": "meta", "agent_name": "error", "source": "",
+                                "citations": [], "message_id": None})
+                    yield _sse({"type": "token", "text": "抱歉，系统繁忙，请稍后再试。"})
+            elif kind == "end":
+                break
+        mid = (result or {}).get("assistant_msg_id")
+        status = "error" if failed else "ok"
+        if result and result.get("blocked"):
+            status = "sensitive"
+        yield _sse({"type": "done", "message_id": mid, "status": status})
+
+    return StreamingResponse(gen(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache",
+                                      "X-Accel-Buffering": "no"})

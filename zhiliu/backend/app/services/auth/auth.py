@@ -2,7 +2,7 @@
 
 import jwt
 import bcrypt
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from fastapi import HTTPException
 
 from app.config import JWT_SECRET, JWT_ALGORITHM, ACCESS_TOKEN_EXPIRE_MINUTES, REFRESH_TOKEN_EXPIRE_DAYS
@@ -26,10 +26,10 @@ def create_token(user_id: int, username: str, token_type: str = "access", ver: i
         payload["role"] = role   # role 进 claims，后续请求免查 DB
     # access 短期（分钟级），refresh 长期（天级），过期时间写进 payload 的 exp 字段
     if token_type == 'access':
-        expire = datetime.utcnow() + timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
+        expire = datetime.now(timezone.utc) + timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
         payload['exp'] = expire
     else:
-        expire = datetime.utcnow() + timedelta(days=REFRESH_TOKEN_EXPIRE_DAYS)
+        expire = datetime.now(timezone.utc) + timedelta(days=REFRESH_TOKEN_EXPIRE_DAYS)
         payload['exp'] = expire
         payload['ver'] = ver
         payload['token_type'] = 'refresh'

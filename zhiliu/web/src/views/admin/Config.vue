@@ -321,7 +321,7 @@ const saveEdit = async () => {
           </label>
         </div>
 
-        <div v-else-if="editKind === ' + chr(39) + 'room' + chr(39) + '" class="space-y-2 text-sm">
+        <div v-else-if="editKind === 'room'" class="space-y-2 text-sm">
           <label class="block">编码
             <input v-model="editRow.code" class="w-full px-3 py-2 rounded-lg border border-line bg-transparent font-mono text-xs" placeholder="R-A / A101" />
           </label>
@@ -345,7 +345,7 @@ const saveEdit = async () => {
           </select>
         </div>
 
-        <div v-else-if="editKind === ' + chr(39) + 'category' + chr(39) + '" class="space-y-2 text-sm">
+        <div v-else-if="editKind === 'category'" class="space-y-2 text-sm">
           <label class="block">编码
             <input v-model="editRow.code" class="w-full px-3 py-2 rounded-lg border border-line bg-transparent font-mono text-xs" placeholder="laptop" />
           </label>
@@ -366,7 +366,7 @@ const saveEdit = async () => {
           </select>
         </div>
 
-        <div v-else-if="editKind === ' + chr(39) + 'template' + chr(39) + '" class="space-y-2 text-sm">
+        <div v-else-if="editKind === 'template'" class="space-y-2 text-sm">
           <label class="block">bizType
             <input v-model="editRow.bizType" class="w-full px-3 py-2 rounded-lg border border-line bg-transparent" placeholder="expense / leave / purchase" />
           </label>

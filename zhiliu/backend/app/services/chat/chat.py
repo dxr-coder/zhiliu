@@ -9,9 +9,9 @@ def get_llm_client():
     """直接拿 OpenAI client 对象（smart 档）"""
     return get_client("smart")
 
-def chat_stream(messages: list, task_type: str = "answer"):
+def chat_stream(messages: list, task_type: str = "answer", max_tokens: int = None):
     """流式对话，默认 smart 档；传 task_type="chitchat" 可走 fast 档省成本"""
-    yield from chat_stream_router(messages, task_type=task_type)
+    yield from chat_stream_router(messages, task_type=task_type, max_tokens=max_tokens)
 
 def call_llm(
     messages: list,

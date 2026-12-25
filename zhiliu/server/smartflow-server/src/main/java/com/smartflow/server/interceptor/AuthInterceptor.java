@@ -3,10 +3,10 @@ package com.smartflow.server.interceptor;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.smartflow.common.JwtUtil;
 import com.smartflow.common.Result;
+import com.smartflow.server.config.JwtSecretProvider;
 import io.jsonwebtoken.Claims;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Component;
 import org.springframework.web.servlet.HandlerInterceptor;
@@ -17,10 +17,13 @@ import java.util.List;
 @Component
 public class AuthInterceptor implements HandlerInterceptor {
 
-    @Value("${smartflow.jwt.secret}")
-    private String secret;
+    private final JwtSecretProvider jwtSecret;
 
     private final ObjectMapper om = new ObjectMapper();
+
+    public AuthInterceptor(JwtSecretProvider jwtSecret) {
+        this.jwtSecret = jwtSecret;
+    }
 
     @Override
     public boolean preHandle(HttpServletRequest request, HttpServletResponse response, Object handler) throws Exception {
@@ -33,7 +36,7 @@ public class AuthInterceptor implements HandlerInterceptor {
             return false;
         }
         try {
-            Claims claims = JwtUtil.parse(secret, header.substring(7));
+            Claims claims = JwtUtil.parse(jwtSecret.get(), header.substring(7));
             @SuppressWarnings("unchecked")
             List<String> roles = claims.get("roles", List.class);
             LoginUser user = new LoginUser(

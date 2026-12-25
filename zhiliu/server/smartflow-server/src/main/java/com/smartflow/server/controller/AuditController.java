@@ -27,9 +27,7 @@ public class AuditController {
                                          @RequestParam(required = false) Long operatorId,
                                          @RequestParam(defaultValue = "100") int limit) {
         LoginUser u = LoginUser.require(request);
-        if (!u.isAdmin()) {
-            throw new BusinessException(403, "仅 admin 可查审计");
-        }
+        com.smartflow.server.service.PermissionService.get().require(u, "audit:view");
         return Result.ok(auditService.search(action, operatorId, limit));
     }
 }

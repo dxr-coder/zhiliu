@@ -1,6 +1,5 @@
 package com.smartflow.server.service;
 
-import static com.smartflow.server.service.NumberGen.genNo;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -23,6 +22,7 @@ import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import com.smartflow.server.infra.RedisSupport;
 
 @Service
 public class ExpenseService {
@@ -40,6 +40,8 @@ public class ExpenseService {
     private final AuditService auditService;
     private final com.smartflow.server.mapper.ExpensePolicyMapper policyMapper;
     private final ObjectMapper om = new ObjectMapper();
+    private final NumberGen numberGen;
+    private final RedisSupport redisSupport;
 
     public ExpenseService(ExpenseMapper expenseMapper,
                           ExpenseItemMapper itemMapper,
@@ -48,7 +50,11 @@ public class ExpenseService {
                           ApprovalEngine approvalEngine,
                           NoticeService noticeService,
                           AuditService auditService,
-                          com.smartflow.server.mapper.ExpensePolicyMapper policyMapper) {
+                          com.smartflow.server.mapper.ExpensePolicyMapper policyMapper,
+                          NumberGen numberGen,
+                          RedisSupport redisSupport) {
+        this.redisSupport = redisSupport;
+        this.numberGen = numberGen;
         this.expenseMapper = expenseMapper;
         this.itemMapper = itemMapper;
         this.budgetMapper = budgetMapper;
@@ -99,23 +105,28 @@ public class ExpenseService {
             throw new BusinessException("总额与明细之和不一致");
         }
 
-        // 预算 hold
+        // 预算 hold：单条条件 UPDATE（used=used+? WHERE amount-used>=?）——检查+扣减焊死，
+        // 替代旧「先读后写」（并发下会超扣）；数据在 MySQL，SQL 原子即够，不引入 Redis 双写
         String period = body.getBudgetPeriod() != null
                 ? body.getBudgetPeriod()
                 : LocalDateTime.now().format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM"));
         body.setBudgetPeriod(period);
-        DeptBudget budget = budgetMapper.selectOne(new LambdaQueryWrapper<DeptBudget>()
-                .eq(DeptBudget::getDeptId, user.deptId())
-                .eq(DeptBudget::getPeriod, period));
         List<String> flags = new ArrayList<>();
-        if (budget != null) {
-            BigDecimal remain = budget.getAmount().subtract(budget.getUsed());
-            if (remain.compareTo(body.getAmountTotal()) < 0) {
-                flags.add("budget_low");
-            } else {
-                budget.setUsed(budget.getUsed().add(body.getAmountTotal()));
-                budgetMapper.updateById(budget);
-                body.setBudgetHold(body.getAmountTotal());
+        String amt = body.getAmountTotal().toPlainString();
+        int held = budgetMapper.update(null,
+                new com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<DeptBudget>()
+                        .eq(DeptBudget::getDeptId, user.deptId())
+                        .eq(DeptBudget::getPeriod, period)
+                        .setSql("used = used + " + amt)
+                        .apply("amount - used >= " + amt));
+        if (held == 1) {
+            body.setBudgetHold(body.getAmountTotal());
+        } else {
+            DeptBudget budget = budgetMapper.selectOne(new LambdaQueryWrapper<DeptBudget>()
+                    .eq(DeptBudget::getDeptId, user.deptId())
+                    .eq(DeptBudget::getPeriod, period));
+            if (budget != null) {
+                flags.add("budget_low");  // 行在但扣不动 = 余额不足（旧行为：只打标不 hold）
             }
         }
 
@@ -124,10 +135,7 @@ public class ExpenseService {
             flags.add("over_standard");
         }
         // 报销标准（配置中心）：超日限额 / 缺票打标
-        com.smartflow.pojo.entity.ExpensePolicy pol = policyMapper.selectOne(
-                new LambdaQueryWrapper<com.smartflow.pojo.entity.ExpensePolicy>()
-                        .eq(com.smartflow.pojo.entity.ExpensePolicy::getType, body.getType())
-                        .eq(com.smartflow.pojo.entity.ExpensePolicy::getStatus, "active"));
+        com.smartflow.pojo.entity.ExpensePolicy pol = loadPolicyCached(body.getType());
         if (pol != null) {
             if (pol.getLimitPerDay() != null && body.getAmountTotal().compareTo(pol.getLimitPerDay()) > 0) {
                 flags.add("over_daily_limit");
@@ -145,7 +153,7 @@ public class ExpenseService {
         body.setUserId(user.uid());
         body.setDeptId(user.deptId());
         body.setStatus("draft");
-        body.setExpenseNo(genNo("E"));
+        body.setExpenseNo(numberGen.genNo("E"));
         body.setIdempotencyKey(idempotencyKey);
         body.setAiGenerated(Boolean.TRUE.equals(body.getAiGenerated()));
         expenseMapper.insert(body);
@@ -222,9 +230,8 @@ public class ExpenseService {
     /** 财务打款。 */
     @Transactional
     public Expense pay(LoginUser user, Long id) {
-        if (!user.hasRole("finance") && !user.isAdmin()) {
-            throw new BusinessException(403, "仅 finance 可打款");
-        }
+        // perm_code 落地：expense:pay 持有者 = role5 finance + admin（与旧判断集合一致）
+        com.smartflow.server.service.PermissionService.get().require(user, "expense:pay");
         Expense e = expenseMapper.selectById(id);
         if (e == null || !"approved".equals(e.getStatus())) {
             throw new BusinessException(409, "仅 approved 可打款");
@@ -242,9 +249,7 @@ public class ExpenseService {
     /** 冲销（仅 finance/admin，paid 后）。 */
     @Transactional
     public Expense voidExpense(LoginUser user, Long id) {
-        if (!user.hasRole("finance") && !user.isAdmin()) {
-            throw new BusinessException(403, "仅 finance/admin 可冲销");
-        }
+        com.smartflow.server.service.PermissionService.get().require(user, "expense:pay");
         Expense e = expenseMapper.selectById(id);
         if (e == null || !"paid".equals(e.getStatus())) {
             throw new BusinessException(409, "仅 paid 可冲销");
@@ -283,13 +288,13 @@ public class ExpenseService {
         if (e.getBudgetHold() == null || e.getBudgetHold().signum() <= 0 || e.getBudgetPeriod() == null) {
             return;
         }
-        DeptBudget b = budgetMapper.selectOne(new LambdaQueryWrapper<DeptBudget>()
-                .eq(DeptBudget::getDeptId, e.getDeptId())
-                .eq(DeptBudget::getPeriod, e.getBudgetPeriod()));
-        if (b != null) {
-            b.setUsed(b.getUsed().subtract(e.getBudgetHold()).max(BigDecimal.ZERO));
-            budgetMapper.updateById(b);
-        }
+        // 单条条件 UPDATE（同 hold 的原子姿势）：used=GREATEST(used-hold,0)，
+        // 替代旧「先读后写」（并发下会重复释放）
+        budgetMapper.update(null,
+                new com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<DeptBudget>()
+                        .eq(DeptBudget::getDeptId, e.getDeptId())
+                        .eq(DeptBudget::getPeriod, e.getBudgetPeriod())
+                        .setSql("used = GREATEST(used - " + e.getBudgetHold().toPlainString() + ", 0)"));
     }
 
     private String toStringJson(List<String> flags) {
@@ -316,5 +321,38 @@ public class ExpenseService {
     private Long financeOrManagerHint(LoginUser user) {
         // 简化：通知给本人 + 留给 manager 流；manager 待办靠 approvals
         return user.uid();
+    }
+
+    /**
+     * 报销标准 cache-aside：cfg:expense_policy:{type} 60s + NULL 哨兵（防穿透）。
+     * 配置中心改动最长 60s 生效（短 TTL 代替写失效，标准取舍）；Redis 挂 → 每次回源 DB（fail-open）。
+     */
+    private com.smartflow.pojo.entity.ExpensePolicy loadPolicyCached(String type) {
+        String key = "cfg:expense_policy:" + type;
+        try {
+            String raw = redisSupport.get(key);
+            if ("__NONE__".equals(raw)) {
+                return null;
+            }
+            if (raw != null) {
+                return om.readValue(raw, com.smartflow.pojo.entity.ExpensePolicy.class);
+            }
+        } catch (Exception ignore) {
+            // 未命中/反序列化失败 → 回源
+        }
+        com.smartflow.pojo.entity.ExpensePolicy pol = policyMapper.selectOne(
+                new LambdaQueryWrapper<com.smartflow.pojo.entity.ExpensePolicy>()
+                        .eq(com.smartflow.pojo.entity.ExpensePolicy::getType, type)
+                        .eq(com.smartflow.pojo.entity.ExpensePolicy::getStatus, "active"));
+        try {
+            if (pol == null) {
+                redisSupport.setex(key, 60, "__NONE__");
+            } else {
+                redisSupport.setex(key, 60, om.writeValueAsString(pol));
+            }
+        } catch (Exception ignore) {
+            // 写缓存失败不影响主流程
+        }
+        return pol;
     }
 }

@@ -8,7 +8,7 @@ from fastapi import UploadFile
 from app.services.knowledge_base.chunk import split_text
 from app.services.knowledge_base.cleaner import clean_text
 from app.services.knowledge_base.parser import parse_file
-from app.services.rag.vector_store import add_documents, delete_by_doc_id
+from app.services.rag.vector_store import add_documents, delete_by_doc_id, all_doc_ids
 
 
 def get_documents():
@@ -36,10 +36,10 @@ def get_documents():
 
 def delete_document(doc_id: int):
     """
-    删除文档：MySQL → Chroma。
-    顺序说明：先删 MySQL（事务保证原子性），再删 Chroma。
-    如果 Chroma 删除失败，MySQL 已经删了，残留向量不会被 is_latest 过滤（因为 metadata 里 doc_id 对应的 MySQL 记录已不存在）。
-    最坏情况：Chroma 里留几条孤儿向量，占用空间但不影响检索结果（hybrid_search 会 JOIN documents 过滤）。
+    删除文档：MySQL → Milvus。
+    顺序说明：先删 MySQL（事务保证原子性），再删 Milvus 向量。
+    如果 Milvus 删除失败，MySQL 已经删了，残留向量靠 cleanup_orphan_vectors 巡检清理。
+    最坏情况：Milvus 里留几条孤儿向量，可用 cleanup_orphan_vectors 巡检清理。
     """
     # 1. 先删 MySQL（ON DELETE CASCADE 会自动删 document_chunks）
     db = get_db()
@@ -50,12 +50,13 @@ def delete_document(doc_id: int):
     finally:
         db.close()
 
-    # 2. 再删 ChromaDB 向量（失败不影响主流程，记日志即可）
+    # 2. 再删 Milvus 向量（失败不影响主流程，记日志即可）
     try:
         delete_by_doc_id(doc_id)
     except Exception as e:
-        # 孤儿向量不影响正确性（检索时会 JOIN documents 过滤），只占空间
-        print(f"[WARN] Chroma delete failed for doc_id={doc_id}: {e}")
+        # 孤儿向量不影响正确性（reindex/reset 可整体重建），只占空间
+        import logging
+        logging.getLogger(__name__).warning("Milvus delete failed for doc_id=%s: %s", doc_id, e)
 
     return {"msg": "文档已删除"}
 
@@ -84,12 +85,12 @@ def upload_document(file: UploadFile, department: str = None):
     # 2.数据清洗
     text = clean_text(text)
 
-    # 3.智能切片
-    chunks = split_text(text)
+    # 3.智能切片（带【文件名】breadcrumb，检索命中可直接看出来源）
+    chunks = split_text(text, filename=file.filename)
     if not chunks:
         return {"error": "切片后内容为空"}
 
-    # 4. 存 MySQL + ChromaDB
+    # 4. 存 MySQL + Milvus
     db = get_db()
     try:
         with db.cursor() as cur:
@@ -104,7 +105,7 @@ def upload_document(file: UploadFile, department: str = None):
             except ValueError:
                 new_version = "1.0"
 
-            # 收集旧版本 doc_id：置非最新后，对应向量也要从 Chroma 删除，
+            # 收集旧版本 doc_id：置非最新后，对应向量也要从 Milvus 删除，
             # 否则旧版本文本会带着 is_latest=true 继续参与语义检索（版本污染）
             cur.execute("SELECT id FROM documents WHERE filename = %s AND is_latest = 1", (file.filename,))
             old_doc_ids = [r["id"] for r in cur.fetchall()]
@@ -128,14 +129,14 @@ def upload_document(file: UploadFile, department: str = None):
     finally:
         db.close()
 
-    # MySQL 落定后再动 Chroma：先清旧版本向量，再写入新版向量
-    # 双写一致性保护：Chroma 写入失败时，把文档标记为 failed，避免"看起来 active 但检索不到"
+    # MySQL 落定后再动 Milvus：先清旧版本向量，再写入新版向量
+    # 双写一致性保护：Milvus 写入失败时，把文档标记为 failed，避免"看起来 active 但检索不到"
     try:
         for old_id in old_doc_ids:
             delete_by_doc_id(old_id)
-        add_documents(doc_id, chunks, department=department)
-    except Exception as chroma_err:
-        # Chroma 写入失败 → 标记为 failed（而不是留着 active 状态假装成功）
+        add_documents(doc_id, chunks, department=department, filename=file.filename)
+    except Exception as vec_err:
+        # Milvus 写入失败 → 标记为 failed（而不是留着 active 状态假装成功）
         # 运维看到 failed 状态可以手动重试或删除
         try:
             db = get_db()
@@ -147,7 +148,7 @@ def upload_document(file: UploadFile, department: str = None):
                 db.close()
         except Exception:
             pass  # 标记失败也失败了，就让它保持 processing 状态，人工排查
-        return {"error": f"向量写入失败，文档已标记为 failed：{str(chroma_err)}", "doc_id": doc_id}
+        return {"error": f"向量写入失败，文档已标记为 failed：{str(vec_err)}", "doc_id": doc_id}
 
     return {"msg": "上传成功", "doc_id": doc_id, "chunk_count": len(chunks)}
 
@@ -177,14 +178,14 @@ def get_document_versions(doc_id: int):
 
 def check_consistency():
     """
-    检查 MySQL 与 ChromaDB 双写一致性。
+    检查 MySQL 与 Milvus 双写一致性。
     返回三类不一致：
-      1. failed 状态的文档（Chroma 写入失败，需要人工处理）
-      2. MySQL 有记录但 Chroma 无向量（检索不到，需要重试向量化）
-      3. Chroma 有向量但 MySQL 无记录（孤儿向量，占用空间但不影响功能）
+      1. failed 状态的文档（Milvus 写入失败，需要人工处理）
+      2. MySQL 有记录但 Milvus 无向量（检索不到，需要重试向量化）
+      3. Milvus 有向量但 MySQL 无记录（孤儿向量，可用 cleanup 清理）
     用途：运维巡检接口或定时任务调用。
     """
-    from app.services.rag.vector_store import _get_collection
+    from app.services.rag.vector_store import all_doc_ids
 
     issues = {"failed_documents": [], "missing_vectors": [], "orphan_vectors": []}
 
@@ -205,15 +206,13 @@ def check_consistency():
     finally:
         db.close()
 
-    # 检查每个 active 文档在 Chroma 里是否有向量
-    collection = _get_collection()
+    # 检查每个 active 文档在向量库里是否有向量
+    vector_doc_ids = set(all_doc_ids())
     for doc in active_docs:
-        results = collection.get(where={"doc_id": doc["id"]}, limit=1)
-        if not results["ids"]:
+        if doc["id"] not in vector_doc_ids:
             issues["missing_vectors"].append(doc)
 
-    # 3. 检查孤儿向量（Chroma 有但 MySQL 无）
-    all_chroma = collection.get()
+    # 3. 检查孤儿向量（向量库有但 MySQL 无）
     mysql_doc_ids = set()
     db = get_db()
     try:
@@ -223,12 +222,7 @@ def check_consistency():
     finally:
         db.close()
 
-    chroma_doc_ids = set()
-    for metadata in all_chroma.get("metadatas", []):
-        if metadata and "doc_id" in metadata:
-            chroma_doc_ids.add(metadata["doc_id"])
-
-    orphan_ids = chroma_doc_ids - mysql_doc_ids
+    orphan_ids = vector_doc_ids - mysql_doc_ids
     issues["orphan_vectors"] = [{"doc_id": oid} for oid in orphan_ids]
 
     return issues
@@ -236,19 +230,13 @@ def check_consistency():
 
 def cleanup_orphan_vectors():
     """
-    清理孤儿向量（Chroma 有但 MySQL 无记录的向量）。
+    清理孤儿向量（Milvus 有但 MySQL 无记录的向量）。
     返回删除的 doc_id 列表。
     """
-    from app.services.rag.vector_store import _get_collection
+    from app.services.rag.vector_store import all_doc_ids
 
-    collection = _get_collection()
-    all_chroma = collection.get()
-
-    # 收集所有 Chroma 里的 doc_id
-    chroma_doc_ids = set()
-    for metadata in all_chroma.get("metadatas", []):
-        if metadata and "doc_id" in metadata:
-            chroma_doc_ids.add(metadata["doc_id"])
+    # 向量库里的全部 doc_id
+    vector_doc_ids = set(all_doc_ids())
 
     # 查 MySQL 里存在的 doc_id
     mysql_doc_ids = set()
@@ -261,7 +249,7 @@ def cleanup_orphan_vectors():
         db.close()
 
     # 删除孤儿
-    orphan_ids = chroma_doc_ids - mysql_doc_ids
+    orphan_ids = vector_doc_ids - mysql_doc_ids
     for doc_id in orphan_ids:
         delete_by_doc_id(doc_id)
 

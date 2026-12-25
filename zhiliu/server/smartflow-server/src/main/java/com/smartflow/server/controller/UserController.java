@@ -31,9 +31,8 @@ public class UserController {
     }
 
     private void requireAdmin(LoginUser u) {
-        if (!u.isAdmin()) {
-            throw new BusinessException(403, "仅 admin 可管理用户");
-        }
+        // perm_code 落地：用户管理改由 sf_permission(user:manage) 数据驱动（admin 短路不变）
+        com.smartflow.server.service.PermissionService.get().require(u, "user:manage");
     }
 
     @GetMapping
